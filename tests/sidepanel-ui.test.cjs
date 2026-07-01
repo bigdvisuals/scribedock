@@ -640,7 +640,7 @@ test("side panel renders playlist mode with separate controls", () => {
   assert.match(sidePanelHtml, /id="btn-cancel-playlist-operation"/);
   assert.match(sidePanelHtml, /id="btn-download-playlist-zip"/);
   assert.match(sidePanelHtml, /id="bulk-export-format"/);
-  assert.match(sidePanelHtml, />Download playlist ZIP</);
+  assert.match(sidePanelHtml, />Download transcripts ZIP</);
   assert.match(sidePanelScript, /function renderPlaylistMode/);
   assert.match(sidePanelScript, /urlContext\.mode === 'PLAYLIST_MODE'/);
   assert.match(sidePanelScript, /showState\('playlist'\)/);
@@ -648,7 +648,7 @@ test("side panel renders playlist mode with separate controls", () => {
   assert.match(sidePanelScript, /SCAN_PLAYLIST_TRANSCRIPTS/);
   assert.match(sidePanelScript, /CANCEL_PLAYLIST_OPERATION/);
   assert.match(sidePanelScript, /GET_PLAYLIST_EXPORT_DATA/);
-  assert.match(sidePanelScript, /Download playlist ZIP/);
+  assert.match(sidePanelScript, /Download \$\{successCount\} \$\{playlistTranscriptLabel\}/);
   assert.match(sidePanelCss, /\.playlist-state\s*\{/);
 });
 
@@ -907,7 +907,7 @@ test("channel ZIP export keeps manifest and failed reports while adding a README
 
 test("side panel labels partial exports clearly when scans are paused or cancelled", () => {
   assert.match(sidePanelScript, /Download what's ready so far\./);
-  assert.match(sidePanelScript, /Download partial ZIP/);
+  assert.match(sidePanelScript, /Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{transcriptLabel\}/);
   assert.match(sidePanelScript, /safeScanState\.status === 'paused'/);
   assert.match(sidePanelScript, /safeScanState\.status === 'cancelled'/);
 });

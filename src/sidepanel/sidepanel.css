@@ -2783,7 +2783,7 @@ body::before {
   display: none;
 }
 
-/* Playlist/channel "already saved" status + Download New Only */
+/* Playlist/channel saved status + unsaved-only download */
 
 .library-collection-status {
   margin-top: 8px;

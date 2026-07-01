@@ -172,27 +172,43 @@ test("dashboard never claims videos are downloaded", () => {
   assert.doesNotMatch(sidePanelScript, /video downloaded/i);
 });
 
-test("playlist and channel views expose Download New Only", () => {
-  assert.match(sidePanelHtml, /id="btn-download-channel-new"[\s\S]*>Download New Only</);
-  assert.match(sidePanelHtml, /id="btn-download-playlist-new"[\s\S]*>Download New Only</);
+test("playlist and channel views expose unsaved-only download controls", () => {
+  assert.match(sidePanelHtml, /id="btn-download-channel-new"[\s\S]*>Download unsaved</);
+  assert.match(sidePanelHtml, /id="btn-download-playlist-new"[\s\S]*>Download unsaved</);
   assert.match(sidePanelHtml, /id="channel-library-status"/);
   assert.match(sidePanelHtml, /id="playlist-library-status"/);
   assert.match(sidePanelCss, /\.library-collection-status \{/);
+  assert.doesNotMatch(sidePanelHtml, /Download New Only/);
 });
 
-test("Download New Only downloads only unsaved transcripts", () => {
+test("unsaved-only download filters saved transcripts", () => {
   assert.match(sidePanelScript, /function splitExportSuccessesBySaved\(/);
   assert.match(sidePanelScript, /function refreshCollectionLibraryStatus\(/);
   assert.match(sidePanelScript, /downloadChannelZip\(\{ newOnly: true \}\)/);
   assert.match(sidePanelScript, /downloadPlaylistZip\(\{ newOnly: true \}\)/);
-  // New-only export must filter successes down to videos not already saved.
+  // Unsaved-only export must filter successes down to videos not already saved.
   assert.match(sidePanelScript, /exportData\.successes = split\.newVideos;/);
   assert.match(sidePanelScript, /already in your Library/);
 });
 
-test("collection status uses saved-vs-new wording, not download claims", () => {
-  assert.match(sidePanelScript, /already saved/);
-  assert.match(sidePanelScript, /new['\s]/);
+test("unsaved-only action appears only when it skips saved transcripts", () => {
+  assert.match(
+    sidePanelScript,
+    /const shouldShowNewOnly = split\.savedCount > 0 && split\.newCount > 0;/,
+  );
+  assert.match(sidePanelScript, /newButton\.hidden = !shouldShowNewOnly;/);
+  assert.match(
+    sidePanelScript,
+    /newButton\.disabled = !shouldShowNewOnly \|\| sidePanelState\.isPreparingZip;/,
+  );
+});
+
+test("collection status uses transcript-focused saved-vs-unsaved wording", () => {
+  assert.match(sidePanelScript, /saved in Library \\u00b7/);
+  assert.match(sidePanelScript, /unsaved ' \+ unsavedNoun \+ ' available/);
+  assert.match(sidePanelScript, /All available transcripts are already in your Library\./);
+  assert.match(sidePanelScript, /Download ' \+ split\.newCount \+ ' new ' \+ unsavedNoun/);
+  assert.doesNotMatch(sidePanelScript, /new available/);
   assert.doesNotMatch(sidePanelScript, /videos downloaded to your Library/i);
 });
 

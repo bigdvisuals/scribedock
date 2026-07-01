@@ -2132,7 +2132,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const isSettling = safePageContext.channelLoadStatus === 'settling';
     const isTimedOut = safePageContext.channelLoadStatus === 'timeout';
     const showProgress = totalCount > 0 || isScanning || isPausing || isPaused || isCancelled || isCompleted || hasAnyResults;
-    const isPartialExport = isPaused || isCancelled;
     const isShortsTab = safePageContext.channelTab === 'shorts';
     const canDownloadTranscripts = availableCount > 0;
     const canScanNewlyLoaded = isCompleted && safePageContext.visibleVideoCount > (safeScanState.discoveredCount || 0);
@@ -2245,9 +2244,8 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.bulkExportFormatChannel.disabled = sidePanelState.isPreparingZip;
 
     if (!sidePanelState.isPreparingZip) {
-      elements.btnDownloadChannelZip.textContent = isPartialExport
-        ? 'Download partial ZIP'
-        : `Download ${availableCount} ${isShortsTab ? 'Shorts ' : ''}${transcriptLabel}`;
+      elements.btnDownloadChannelZip.textContent =
+        `Download ${availableCount} ${isShortsTab ? 'Shorts ' : ''}${transcriptLabel}`;
     }
 
     if (isSettling) {
@@ -2322,6 +2320,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const hasCurrentVideo = Boolean(safePageContext.videoId);
     const hasAnyResults = successCount > 0 || failureCount > 0;
     const canDownloadTranscripts = successCount > 0;
+    const playlistTranscriptLabel = successCount === 1 ? 'transcript' : 'transcripts';
     const canCancelPlaylist = Boolean(safeScanState.canCancel) || isScanning;
     const showProgress = totalCount > 0 || isScanning || isCompleted || hasAnyResults;
     const playlistTitle = safePageContext.playlistTitle || 'YouTube playlist';
@@ -2367,7 +2366,7 @@ document.addEventListener('DOMContentLoaded', () => {
       safeScanState.currentVideo && safeScanState.currentVideo.title
         ? safeScanState.currentVideo.title
         : '';
-    elements.playlistSuccessCount.textContent = `${successCount} downloaded`;
+    elements.playlistSuccessCount.textContent = `${successCount} available`;
     elements.playlistFailureCount.textContent = `${failureCount} skipped`;
     elements.btnScanPlaylist.disabled = isScanning;
     elements.btnScanPlaylist.textContent = isCompleted ? 'Scan playlist again' : 'Scan playlist';
@@ -2376,7 +2375,7 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.bulkExportFormatPlaylist.disabled = sidePanelState.isPreparingZip;
 
     if (!sidePanelState.isPreparingZip) {
-      elements.btnDownloadPlaylistZip.textContent = 'Download playlist ZIP';
+      elements.btnDownloadPlaylistZip.textContent = `Download ${successCount} ${playlistTranscriptLabel}`;
     }
     elements.btnCancelPlaylistOperation.hidden = !canCancelPlaylist;
     elements.btnCancelPlaylistOperation.disabled = !canCancelPlaylist;
@@ -2392,8 +2391,11 @@ document.addEventListener('DOMContentLoaded', () => {
       elements.playlistHelperText.textContent = 'Playlist download canceled';
       elements.playlistSummary.hidden = !hasAnyResults;
       elements.playlistSummary.textContent = hasAnyResults
-        ? `Playlist download canceled. ${successCount} downloaded, ${failureCount} skipped.`
+        ? `Playlist download canceled. ${successCount} available transcripts, ${failureCount} skipped.`
         : '';
+      if (hasAnyResults) {
+        maybeRefreshCollectionLibraryStatus('playlist');
+      }
       return;
     }
 
@@ -2410,7 +2412,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     elements.playlistSummary.hidden = false;
     elements.playlistSummary.textContent =
-      `Playlist scan complete. ${successCount} downloaded, ${failureCount} skipped.`;
+      `Playlist scan complete. ${successCount} available transcripts, ${failureCount} skipped.`;
 
     maybeRefreshCollectionLibraryStatus('playlist');
   }
@@ -3099,7 +3101,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // Reads the saved-video id set from the Library so playlist/channel flows can
-  // tell how many scanned transcripts are already saved vs. new.
+  // tell how many scanned transcripts are saved vs. unsaved.
   function getSavedVideoIdSet() {
     const store = getLibraryStore();
     const statusApi = window.YTTranscriptLibraryStatus;
@@ -3187,8 +3189,8 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshCollectionLibraryStatus(mode);
   }
 
-  // Renders "X of Y already saved · Z new available" and toggles the
-  // Download New Only button for a playlist or channel.
+  // Renders saved-vs-unsaved transcript status and toggles the
+  // unsaved-only button for a playlist or channel.
   function refreshCollectionLibraryStatus(mode) {
     const isChannel = mode === 'channel';
     const statusEl = isChannel ? elements.channelLibraryStatus : elements.playlistLibraryStatus;
@@ -3216,28 +3218,29 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
 
-        const noun = isChannel ? 'transcripts' : 'videos';
+        const unsavedNoun = split.newCount === 1 ? 'transcript' : 'transcripts';
+        const shouldShowNewOnly = split.savedCount > 0 && split.newCount > 0;
 
         statusEl.hidden = false;
         statusEl.innerHTML = '';
         const savedLine = document.createElement('span');
+        const unsavedLabel = split.newCount > 0
+          ? split.newCount + ' unsaved ' + unsavedNoun + ' available'
+          : '0 unsaved';
         savedLine.appendChild(document.createTextNode(
-          split.savedCount + ' of ' + split.total + ' ' + noun + ' already saved'
+          split.savedCount + ' saved in Library \u00b7 ' + unsavedLabel
         ));
         statusEl.appendChild(savedLine);
 
-        if (split.newCount > 0) {
+        if (split.newCount === 0) {
           const newLine = document.createElement('div');
-          const strong = document.createElement('strong');
-          strong.textContent = split.newCount + ' new';
-          newLine.appendChild(strong);
-          newLine.appendChild(document.createTextNode(' available to download.'));
+          newLine.textContent = 'All available transcripts are already in your Library.';
           statusEl.appendChild(newLine);
         }
 
-        newButton.hidden = split.newCount === 0;
-        newButton.disabled = split.newCount === 0 || sidePanelState.isPreparingZip;
-        newButton.textContent = 'Download New Only (' + split.newCount + ')';
+        newButton.hidden = !shouldShowNewOnly;
+        newButton.disabled = !shouldShowNewOnly || sidePanelState.isPreparingZip;
+        newButton.textContent = 'Download ' + split.newCount + ' new ' + unsavedNoun;
       })
       .catch(() => {
         statusEl.hidden = true;
@@ -3900,8 +3903,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function buildCardSub(item) {
     if (item.type === 'playlist') {
       const missing = Number(item.missingVideoCount) || 0;
+      const noun = missing === 1 ? 'transcript' : 'transcripts';
 
-      return missing > 0 ? missing + ' new available' : '';
+      return missing > 0 ? missing + ' unsaved ' + noun + ' available' : '';
     }
 
     if (item.type === 'channel') {
