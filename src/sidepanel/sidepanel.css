@@ -1929,8 +1929,8 @@ body::before {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 0 14px 8px;
+  gap: 7px;
+  padding: 0 14px 9px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -1940,7 +1940,7 @@ body::before {
 
 .library-search input {
   width: 100%;
-  padding: 7px 11px;
+  padding: 7px 10px;
   border: 1px solid var(--border-default);
   border-radius: 8px;
   background: var(--surface-inset);
@@ -1962,19 +1962,21 @@ body::before {
 .library-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 
 .library-filter {
-  min-height: 22px;
-  padding: 2px 7px;
+  min-height: 20px;
+  padding: 2px 6px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   background: transparent;
   color: var(--text-soft);
   font: inherit;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
@@ -1995,18 +1997,34 @@ body::before {
   outline-offset: 2px;
 }
 
-.library-sort-row {
+.library-utility-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 1px;
+  min-height: 26px;
+}
+
+.library-saved-count {
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.library-utility-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .library-sort {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  min-width: 0;
 }
 
 .library-sort-label {
@@ -2016,7 +2034,9 @@ body::before {
 }
 
 .library-sort select {
-  padding: 3px 7px;
+  max-width: 112px;
+  min-height: 24px;
+  padding: 2px 6px;
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
   background: var(--surface-inset);
@@ -2034,15 +2054,21 @@ body::before {
 
 .library-select-toggle {
   min-height: 24px;
-  padding: 3px 9px;
-  border: 1px solid var(--border-subtle);
+  padding: 2px 8px;
+  border: 1px solid transparent;
   border-radius: 7px;
-  background: var(--surface-inset);
+  background: transparent;
   color: var(--text-soft);
   font: inherit;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.library-select-toggle:hover {
+  border-color: var(--border-subtle);
+  background: var(--surface-control);
+  color: var(--text-primary);
 }
 
 .library-select-toggle[aria-pressed="true"] {

@@ -387,18 +387,21 @@
           <button class="library-filter" type="button" role="tab" aria-selected="false" data-library-filter="favorites">Favorites</button>
         </div>
 
-        <div class="library-sort-row">
-          <label class="library-sort">
-            <span class="library-sort-label">Sort</span>
-            <select id="library-sort-select" aria-label="Sort saved transcripts">
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-              <option value="a-z">A&ndash;Z</option>
-              <option value="channel">Channel</option>
-              <option value="most-saved">Most Saved</option>
-            </select>
-          </label>
-          <button id="library-select-toggle" class="library-select-toggle" type="button" aria-pressed="false">Select</button>
+        <div class="library-utility-row">
+          <span class="library-saved-count" id="library-saved-count" aria-live="polite">0 saved</span>
+          <div class="library-utility-actions">
+            <label class="library-sort">
+              <span class="library-sort-label visually-hidden">Sort saved transcripts</span>
+              <select id="library-sort-select" aria-label="Sort saved transcripts">
+                <option value="newest">Newest</option>
+                <option value="oldest">Oldest</option>
+                <option value="a-z">A&ndash;Z</option>
+                <option value="channel">Channel</option>
+                <option value="most-saved">Most Saved</option>
+              </select>
+            </label>
+            <button id="library-select-toggle" class="library-select-toggle" type="button" aria-pressed="false">Select</button>
+          </div>
         </div>
       </div>
 

@@ -57,9 +57,36 @@ test("library dashboard has search, filters, and sort controls", () => {
   assert.match(sidePanelHtml, /data-library-filter="playlists"/);
   assert.match(sidePanelHtml, /data-library-filter="channels"/);
   assert.match(sidePanelHtml, /data-library-filter="favorites"/);
+  assert.match(sidePanelHtml, /class="library-utility-row"/);
+  assert.match(sidePanelHtml, /id="library-saved-count"/);
   assert.match(sidePanelHtml, /id="library-sort-select"/);
+  assert.match(sidePanelHtml, /id="library-select-toggle"/);
+  assert.match(sidePanelHtml, /class="library-sort-label visually-hidden">Sort saved transcripts<\/span>/);
+  assert.doesNotMatch(sidePanelHtml, /class="library-sort-label">Sort<\/span>/);
   assert.match(sidePanelScript, /function renderLibraryGrid\(/);
+  assert.match(sidePanelScript, /savedCount: document\.getElementById\('library-saved-count'\)/);
+  assert.match(sidePanelScript, /function updateLibrarySavedCount\(/);
   assert.match(sidePanelScript, /queryLibraryItems/);
+});
+
+test("library controls use a quieter utility row", () => {
+  assert.match(
+    sidePanelHtml,
+    /id="library-filters"[\s\S]*class="library-utility-row"[\s\S]*id="library-saved-count"[\s\S]*id="library-sort-select"[\s\S]*id="library-select-toggle"/,
+  );
+  assert.match(
+    sidePanelCss,
+    /\.library-filter\s*\{[\s\S]*?min-height:\s*20px;[\s\S]*?font-size:\s*10px;[\s\S]*?white-space:\s*nowrap;/,
+  );
+  assert.match(sidePanelCss, /\.library-utility-row\s*\{/);
+  assert.match(sidePanelCss, /\.library-saved-count\s*\{/);
+  assert.match(sidePanelCss, /\.library-utility-actions\s*\{/);
+  assert.match(
+    sidePanelCss,
+    /\.library-select-toggle\s*\{[\s\S]*?border:\s*1px solid transparent;[\s\S]*?background:\s*transparent;/,
+  );
+  assert.doesNotMatch(sidePanelHtml, /library-sort-row/);
+  assert.doesNotMatch(sidePanelCss, /\.library-sort-row/);
 });
 
 test("library dashboard renders cards with open, copy, export, and manage", () => {

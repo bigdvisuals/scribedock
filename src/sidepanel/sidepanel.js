@@ -3605,6 +3605,7 @@ document.addEventListener('DOMContentLoaded', () => {
     viewDetail: document.getElementById('view-library-detail'),
     searchInput: document.getElementById('library-search-input'),
     filters: document.getElementById('library-filters'),
+    savedCount: document.getElementById('library-saved-count'),
     sortSelect: document.getElementById('library-sort-select'),
     selectToggle: document.getElementById('library-select-toggle'),
     bulkbar: document.getElementById('library-bulkbar'),
@@ -3819,6 +3820,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function updateLibraryTabCount() {
+    updateLibrarySavedCount();
+
     if (!libraryUi.tabLibraryCount) {
       return;
     }
@@ -3831,6 +3834,15 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       libraryUi.tabLibraryCount.hidden = true;
     }
+  }
+
+  function updateLibrarySavedCount() {
+    if (!libraryUi.savedCount) {
+      return;
+    }
+
+    const count = libraryState.items.length;
+    libraryUi.savedCount.textContent = count + ' saved';
   }
 
   function getVisibleItems() {
@@ -4064,6 +4076,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!libraryUi.grid) {
       return;
     }
+
+    updateLibrarySavedCount();
 
     const visible = getVisibleItems();
 
