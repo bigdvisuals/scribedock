@@ -18,6 +18,8 @@ It is built as a Manifest V3 Chrome extension with plain JavaScript, HTML, and C
 - Search transcript rows while watching a video
 - Copy transcript text to the clipboard
 - Export transcripts as TXT, Markdown, or JSON
+- Remember saved transcripts in a private local Library dashboard with search, filters, favorites, tags, and collections
+- See what is already saved for a video, Short, playlist, or channel, and download only what is new
 - Scan supported playlist and channel pages for transcript export workflows
 - Open a short welcome guide on first install so new users know what to do next
 - Handle YouTube single-page navigation without stale transcript rows
