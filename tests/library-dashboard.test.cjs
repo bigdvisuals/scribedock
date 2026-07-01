@@ -39,6 +39,16 @@ test("top tab navigation exposes only Transcript and Library", () => {
   assert.match(sidePanelCss, /#view-transcript\[hidden\]/);
 });
 
+test("library header is simplified and does not carry permanent dashboard copy", () => {
+  assert.match(sidePanelHtml, /<h1 class="library-heading">Library<\/h1>/);
+  assert.doesNotMatch(sidePanelHtml, /Your Transcript Library/);
+  assert.doesNotMatch(
+    sidePanelHtml,
+    /Find, organize, and re-export transcripts you&rsquo;ve saved/,
+  );
+  assert.doesNotMatch(sidePanelCss, /\.library-subheading/);
+});
+
 test("library dashboard has search, filters, and sort controls", () => {
   assert.match(sidePanelHtml, /id="library-search-input"/);
   assert.match(sidePanelHtml, /data-library-filter="all"/);
@@ -55,6 +65,7 @@ test("library dashboard has search, filters, and sort controls", () => {
 test("library dashboard renders cards with open, copy, export, and details", () => {
   assert.match(sidePanelScript, /function renderLibraryCard\(/);
   assert.match(sidePanelScript, /library-card/);
+  assert.match(sidePanelScript, /function createThumb\(/);
   assert.match(sidePanelScript, /function openItemUrl\(/);
   assert.match(sidePanelScript, /function copyItemTranscript\(/);
   assert.match(sidePanelScript, /function exportItemTranscript\(/);
@@ -62,9 +73,25 @@ test("library dashboard renders cards with open, copy, export, and details", () 
   assert.match(sidePanelCss, /\.library-card \{/);
 });
 
+test("library dashboard renders thumbnails and avatars with a safe fallback", () => {
+  assert.match(sidePanelScript, /item\.type === 'channel'/);
+  assert.match(sidePanelScript, /item\.avatarUrl/);
+  assert.match(sidePanelScript, /item\.thumbnailUrl/);
+  assert.match(sidePanelScript, /document\.createElement\('img'\)/);
+  assert.match(sidePanelScript, /img\.loading = 'lazy'/);
+  assert.match(sidePanelScript, /img\.addEventListener\('error'/);
+  assert.match(sidePanelScript, /function createThumbFallback\(/);
+  assert.match(sidePanelScript, /return createThumbFallback\(item\);/);
+  assert.match(sidePanelCss, /\.library-card-thumb \{/);
+  assert.match(sidePanelCss, /\.library-card-thumb\.is-avatar \{/);
+  assert.match(sidePanelCss, /\.library-card-thumb-fallback \{/);
+});
+
 test("library dashboard has an empty state", () => {
   assert.match(sidePanelHtml, /id="library-empty"/);
   assert.match(sidePanelHtml, /Your Library is empty/);
+  assert.match(sidePanelHtml, /Saved transcripts appear here after you export them\./);
+  assert.match(sidePanelScript, /Saved transcripts appear here after you export them\./);
   assert.match(sidePanelCss, /\.library-empty \{/);
 });
 

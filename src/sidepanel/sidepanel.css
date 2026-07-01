@@ -1891,7 +1891,7 @@ body::before {
 }
 
 /* ---------------------------------------------------------------------------
-   ScribeDock Library dashboard
+   ScribeDock Library panel
    --------------------------------------------------------------------------- */
 
 .library-view,
@@ -1899,14 +1899,12 @@ body::before {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  margin: 0 6px 6px;
-  border: 1px solid rgba(105, 159, 135, 0.24);
-  border-radius: 0 0 14px 14px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01)),
-    var(--shell);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
-  backdrop-filter: blur(18px) saturate(140%);
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--shell);
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 .library-view[hidden],
@@ -1916,30 +1914,23 @@ body::before {
 
 .library-header {
   flex: 0 0 auto;
-  padding: 12px 14px 8px;
+  padding: 10px 14px 6px;
 }
 
 .library-heading {
   margin: 0;
   color: var(--text-primary);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.library-subheading {
-  margin: 4px 0 0;
-  color: var(--text-soft);
-  font-size: 11.5px;
-  line-height: 1.45;
+  letter-spacing: 0;
 }
 
 .library-controls {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 0 14px 9px;
+  gap: 6px;
+  padding: 0 14px 8px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -1949,13 +1940,13 @@ body::before {
 
 .library-search input {
   width: 100%;
-  padding: 8px 12px;
+  padding: 7px 11px;
   border: 1px solid var(--border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--surface-inset);
   color: var(--text-primary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .library-search input::placeholder {
@@ -1971,17 +1962,18 @@ body::before {
 .library-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .library-filter {
-  padding: 5px 10px;
+  min-height: 22px;
+  padding: 2px 7px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
-  background: var(--surface-inset);
+  background: transparent;
   color: var(--text-soft);
   font: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
@@ -1993,9 +1985,9 @@ body::before {
 }
 
 .library-filter.is-active {
-  color: var(--surface-canvas);
-  background: var(--brand-gradient);
-  border-color: transparent;
+  color: var(--accent-strong);
+  background: var(--accent-bg);
+  border-color: var(--border-selected);
 }
 
 .library-filter:focus-visible {
@@ -2008,6 +2000,7 @@ body::before {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-top: 1px;
 }
 
 .library-sort {
@@ -2023,13 +2016,13 @@ body::before {
 }
 
 .library-sort select {
-  padding: 5px 8px;
+  padding: 3px 7px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--surface-inset);
   color: var(--text-primary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -2040,13 +2033,14 @@ body::before {
 }
 
 .library-select-toggle {
-  padding: 5px 12px;
+  min-height: 24px;
+  padding: 3px 9px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--surface-inset);
   color: var(--text-soft);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -2113,7 +2107,7 @@ body::before {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 14px;
+  padding: 5px 14px 7px;
 }
 
 .library-grid {
@@ -2127,7 +2121,7 @@ body::before {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 40px 20px;
+  padding: 34px 20px;
   text-align: center;
 }
 
@@ -2158,8 +2152,9 @@ body::before {
 
 .library-card {
   display: flex;
-  gap: 8px;
-  padding: 8px 0;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 0;
   border: 0;
   border-bottom: 1px solid var(--border-subtle);
   border-radius: 0;
@@ -2168,8 +2163,8 @@ body::before {
 }
 
 .library-card:hover {
-  border-bottom-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.025);
+  border-bottom-color: rgba(112, 230, 189, 0.22);
+  background: rgba(255, 255, 255, 0.018);
   box-shadow: none;
 }
 
@@ -2196,9 +2191,9 @@ body::before {
 
 .library-card-thumb {
   flex: 0 0 auto;
-  width: 56px;
-  height: 32px;
-  border-radius: 7px;
+  width: 58px;
+  height: 33px;
+  border-radius: 6px;
   object-fit: cover;
   background: var(--surface-control);
   border: 1px solid var(--border-subtle);
@@ -2214,9 +2209,10 @@ body::before {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--accent);
-  font-size: 16px;
+  color: var(--text-tertiary);
+  font-size: 13px;
   font-weight: 700;
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .library-card-main {
@@ -2224,13 +2220,13 @@ body::before {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .library-card-title {
   margin: 0;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 1.3;
   display: -webkit-box;
@@ -2242,12 +2238,13 @@ body::before {
 .library-card-meta {
   color: var(--text-soft);
   font-size: 10.5px;
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .library-card-sub {
   color: var(--text-muted-token);
   font-size: 10px;
+  line-height: 1.35;
 }
 
 .library-card-badge {
@@ -2282,24 +2279,24 @@ body::before {
 .library-card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 3px;
+  gap: 7px;
+  margin-top: 2px;
 }
 
 .library-card-btn {
-  padding: 2px 7px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--surface-control);
+  padding: 1px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .library-card-btn:hover {
-  background: var(--surface-control-hover);
+  background: transparent;
   color: var(--text-primary);
 }
 

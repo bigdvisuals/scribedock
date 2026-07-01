@@ -391,6 +391,7 @@
         videoId: video.videoId,
         title: video.title || "",
         url: video.url || "",
+        thumbnailUrl: video.thumbnailUrl || "",
         rows: result.rows,
         transcriptLanguage: result.transcriptLanguage || "",
         source: result.source || ""

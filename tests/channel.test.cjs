@@ -391,6 +391,32 @@ test("pause waits for the current item, then leaves the remaining queue untouche
   assert.deepEqual(state.queue.map((video) => video.videoId), ["bbbbbbbbbbb"]);
 });
 
+test("channel scan successes preserve thumbnail metadata", async () => {
+  const state = channel.createChannelScanState();
+
+  channel.addVideosToScanState(state, [
+    {
+      videoId: "aaaaaaaaaaa",
+      title: "First",
+      url: "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+      thumbnailUrl: "https://img.example/first.jpg"
+    }
+  ]);
+  state.status = "scanning";
+
+  await channel.runChannelScanQueue(state, {
+    fetchTranscript() {
+      return Promise.resolve({
+        ok: true,
+        rows: [],
+        transcriptLanguage: "English"
+      });
+    }
+  });
+
+  assert.equal(state.successes[0].thumbnailUrl, "https://img.example/first.jpg");
+});
+
 test("pause during the delay between videos settles into paused state", async () => {
   const state = channel.createChannelScanState();
   const started = [];

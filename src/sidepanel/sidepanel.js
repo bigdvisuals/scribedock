@@ -220,6 +220,34 @@ document.addEventListener('DOMContentLoaded', () => {
     return libraryStore;
   }
 
+  function buildYouTubeThumbnailUrl(videoId) {
+    const safeVideoId = String(videoId || '').trim();
+
+    if (!safeVideoId) {
+      return '';
+    }
+
+    return `https://i.ytimg.com/vi/${encodeURIComponent(safeVideoId)}/hqdefault.jpg`;
+  }
+
+  function firstSavedVideoThumbnail(videos) {
+    const safeVideos = Array.isArray(videos) ? videos : [];
+
+    for (let index = 0; index < safeVideos.length; index += 1) {
+      const video = safeVideos[index] || {};
+
+      if (video.thumbnailUrl) {
+        return video.thumbnailUrl;
+      }
+
+      if (video.videoId) {
+        return buildYouTubeThumbnailUrl(video.videoId);
+      }
+    }
+
+    return '';
+  }
+
   function buildLibraryItemFromExportState(state, format) {
     const identity = window.YTTranscriptLibraryIdentity;
     const safeState = state || {};
@@ -258,6 +286,7 @@ document.addEventListener('DOMContentLoaded', () => {
       channelName: safeState.channelName || '',
       languageLabel: safeState.captionLabel || '',
       languageCode: safeState.languageCode || '',
+      thumbnailUrl: safeState.thumbnailUrl || buildYouTubeThumbnailUrl(safeState.videoId),
       transcriptText,
       transcriptLength: transcriptText.length,
       formatsAvailable: [String(format || 'txt').toLowerCase()],
@@ -583,6 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
       title: safeVideo.title || '',
       channelName: safeVideo.channelName || '',
       languageLabel: safeVideo.transcriptLanguage || '',
+      thumbnailUrl: safeVideo.thumbnailUrl || buildYouTubeThumbnailUrl(safeVideo.videoId),
       transcriptText,
       transcriptLength: transcriptText.length,
       formatsAvailable: [String(format || 'txt').toLowerCase()],
@@ -672,6 +702,7 @@ document.addEventListener('DOMContentLoaded', () => {
       playlistId: safeData.playlistId || '',
       title: safeData.playlistTitle || '',
       url: safeData.playlistUrl || '',
+      thumbnailUrl: safeData.thumbnailUrl || firstSavedVideoThumbnail(safeData.successes),
       sourcePageType: 'playlist'
     };
   }
@@ -700,6 +731,7 @@ document.addEventListener('DOMContentLoaded', () => {
       handle,
       title: safeData.channelName || '',
       url: safeData.channelUrl || '',
+      avatarUrl: safeData.channelAvatarUrl || '',
       sourcePageType: 'channel'
     };
   }
@@ -2783,6 +2815,7 @@ document.addEventListener('DOMContentLoaded', () => {
       channelName: sidePanelState.channel || '',
       captionLabel: sidePanelState.captionLabel || '',
       languageCode: sidePanelState.languageCode || '',
+      thumbnailUrl: buildYouTubeThumbnailUrl(sidePanelState.videoId),
       source: sidePanelState.source || '',
       rows: sidePanelState.rows
     };
@@ -3696,6 +3729,23 @@ document.addEventListener('DOMContentLoaded', () => {
     return formatSavedDate(isoValue);
   }
 
+  function formatLibraryCardDate(isoValue) {
+    const date = new Date(isoValue || '');
+
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+
+    try {
+      return date.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric'
+      });
+    } catch (error) {
+      return date.toISOString().slice(5, 10);
+    }
+  }
+
   function getItemById(itemId) {
     return libraryState.items.filter((item) => item && item.id === itemId)[0] || null;
   }
@@ -3807,47 +3857,58 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function joinCardBits(parts) {
+    return parts.filter(Boolean).join(' \u00b7 ');
+  }
+
+  function savedTranscriptCountLabel(count) {
+    const safeCount = Number(count) || 0;
+
+    return safeCount + ' saved transcript' + (safeCount === 1 ? '' : 's');
+  }
+
+  function formatCardFormats(item) {
+    if (!Array.isArray(item.formatsAvailable) || !item.formatsAvailable.length) {
+      return '';
+    }
+
+    return item.formatsAvailable.map((format) => String(format).toUpperCase()).join(', ');
+  }
+
   function buildCardMeta(item) {
     const parts = [typeLabel(item)];
-
-    if (item.channelName && item.type !== 'channel') {
-      parts.push(item.channelName);
-    }
-
-    const savedDate = formatLibraryDate(item.lastSavedAt || item.lastScannedAt || item.firstSavedAt);
+    const savedDate = formatLibraryCardDate(item.lastSavedAt || item.lastScannedAt || item.firstSavedAt);
 
     if (savedDate) {
-      parts.push('Saved ' + savedDate);
+      parts.push(savedDate);
     }
 
-    return parts.join(' · ');
+    if (item.type === 'playlist' || item.type === 'channel') {
+      parts.push(savedTranscriptCountLabel(item.savedVideoCount));
+      return joinCardBits(parts);
+    }
+
+    if (item.languageLabel) {
+      parts.push(item.languageLabel);
+    }
+
+    parts.push(formatCardFormats(item));
+
+    return joinCardBits(parts);
   }
 
   function buildCardSub(item) {
     if (item.type === 'playlist') {
-      const saved = Number(item.savedVideoCount) || 0;
       const missing = Number(item.missingVideoCount) || 0;
-      const sub = saved + ' transcript' + (saved === 1 ? '' : 's') + ' saved';
 
-      return missing > 0 ? sub + ' · ' + missing + ' new available' : sub;
+      return missing > 0 ? missing + ' new available' : '';
     }
 
     if (item.type === 'channel') {
-      const saved = Number(item.savedVideoCount) || 0;
-      return saved + ' saved transcript' + (saved === 1 ? '' : 's');
+      return '';
     }
 
-    const bits = [];
-
-    if (item.languageLabel) {
-      bits.push(item.languageLabel);
-    }
-
-    if (Array.isArray(item.formatsAvailable) && item.formatsAvailable.length) {
-      bits.push(item.formatsAvailable.map((f) => String(f).toUpperCase()).join(', '));
-    }
-
-    return bits.join(' · ');
+    return '';
   }
 
   function createThumb(item) {
@@ -4010,7 +4071,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (libraryState.items.length === 0) {
       libraryUi.empty.hidden = false;
       libraryUi.emptyText.textContent =
-        'Save a transcript from any YouTube video, Short, playlist, or channel to start building your Library.';
+        'Saved transcripts appear here after you export them.';
       libraryUi.grid.hidden = true;
       return;
     }

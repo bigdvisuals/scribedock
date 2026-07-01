@@ -63,6 +63,23 @@ test("bulk ZIP exports record library saves for playlists and channels", () => {
   );
 });
 
+test("library saves include thumbnail and avatar metadata when available", () => {
+  assert.match(sidePanelScript, /function buildYouTubeThumbnailUrl\(videoId\)/);
+  assert.match(
+    sidePanelScript,
+    /thumbnailUrl: safeState\.thumbnailUrl \|\| buildYouTubeThumbnailUrl\(safeState\.videoId\)/,
+  );
+  assert.match(
+    sidePanelScript,
+    /thumbnailUrl: safeVideo\.thumbnailUrl \|\| buildYouTubeThumbnailUrl\(safeVideo\.videoId\)/,
+  );
+  assert.match(
+    sidePanelScript,
+    /thumbnailUrl: safeData\.thumbnailUrl \|\| firstSavedVideoThumbnail\(safeData\.successes\)/,
+  );
+  assert.match(sidePanelScript, /avatarUrl: safeData\.channelAvatarUrl \|\| ''/);
+});
+
 test("side panel renders a compact library status pill in the header", () => {
   const languageRowIndex = sidePanelHtml.indexOf('<div class="language-row">');
   const libraryPillIndex = sidePanelHtml.indexOf('id="library-status-wrap"');
