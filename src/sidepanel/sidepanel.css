@@ -492,6 +492,51 @@ body::before {
   display: none;
 }
 
+.library-status-card {
+  display: grid;
+  gap: 4px;
+  margin: 0 16px 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-inset);
+}
+
+.library-status-card[hidden] {
+  display: none;
+}
+
+.library-status-card.is-saved {
+  border-color: rgba(200, 244, 209, 0.28);
+  background:
+    linear-gradient(180deg, rgba(200, 244, 209, 0.08), rgba(200, 244, 209, 0.02)),
+    var(--surface-inset);
+}
+
+.library-status-badge {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  background: rgba(232, 246, 239, 0.08);
+}
+
+.library-status-card.is-saved .library-status-badge {
+  color: var(--accent-green);
+  background: rgba(112, 230, 189, 0.14);
+}
+
+.library-status-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .toolbar {
   margin: 0;
   padding: 10px 16px 11px;

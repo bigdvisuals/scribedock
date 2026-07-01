@@ -102,7 +102,10 @@ document.addEventListener('DOMContentLoaded', () => {
     bulkExportFormatPlaylist: document.getElementById('bulk-export-format'),
     bulkExportFormatPlaylistLabel: document.getElementById('bulk-export-format-label'),
     bulkExportFormatPlaylistMenu: document.getElementById('bulk-export-format-menu'),
-    btnDownloadPlaylistZip: document.getElementById('btn-download-playlist-zip')
+    btnDownloadPlaylistZip: document.getElementById('btn-download-playlist-zip'),
+    libraryStatusCard: document.getElementById('library-status-card'),
+    libraryStatusBadge: document.getElementById('library-status-badge'),
+    libraryStatusText: document.getElementById('library-status-text')
   };
 
   let currentTabId = null;
@@ -125,6 +128,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let openBulkFormatMenuMode = '';
   let focusedLanguageOptionIndex = -1;
   let supportNudgeReady = Promise.resolve();
+  let libraryStore = null;
+  let libraryReady = Promise.resolve();
   const sidePanelState = {
     videoId: null,
     videoUrl: '',
@@ -183,6 +188,367 @@ document.addEventListener('DOMContentLoaded', () => {
     feedbackLink.target = '_blank';
     feedbackLink.rel = 'noopener noreferrer';
   });
+
+  // --- ScribeDock Library: record transcripts the user saves ---
+
+  function getLibraryStore() {
+    const libraryStoreApi = window.YTTranscriptLibraryStore;
+
+    if (
+      libraryStore ||
+      !libraryStoreApi ||
+      typeof libraryStoreApi.createLibraryStore !== 'function'
+    ) {
+      return libraryStore;
+    }
+
+    try {
+      libraryStore = libraryStoreApi.createLibraryStore({});
+    } catch (error) {
+      libraryStore = null;
+    }
+
+    return libraryStore;
+  }
+
+  function buildLibraryItemFromExportState(state, format) {
+    const identity = window.YTTranscriptLibraryIdentity;
+    const safeState = state || {};
+    const rows = Array.isArray(safeState.rows) ? safeState.rows : [];
+    const url =
+      safeState.videoUrl ||
+      (safeState.videoId
+        ? `https://www.youtube.com/watch?v=${safeState.videoId}`
+        : '');
+    const itemId =
+      identity && typeof identity.buildVideoItemId === 'function'
+        ? identity.buildVideoItemId(safeState.videoId || url)
+        : safeState.videoId
+          ? `video:${safeState.videoId}`
+          : '';
+    const isShort =
+      identity && typeof identity.isShortUrl === 'function'
+        ? identity.isShortUrl(url)
+        : false;
+    const transcriptText =
+      window.YTTranscriptExport &&
+      typeof window.YTTranscriptExport.buildPlainTextTranscript === 'function'
+        ? window.YTTranscriptExport.buildPlainTextTranscript('', '', rows)
+        : '';
+
+    if (!itemId) {
+      return null;
+    }
+
+    return {
+      id: itemId,
+      type: isShort ? 'short' : 'video',
+      videoId: safeState.videoId || '',
+      url,
+      title: safeState.videoTitle || '',
+      channelName: safeState.channelName || '',
+      languageLabel: safeState.captionLabel || '',
+      languageCode: safeState.languageCode || '',
+      transcriptText,
+      transcriptLength: transcriptText.length,
+      formatsAvailable: [String(format || 'txt').toLowerCase()],
+      sourcePageType: isShort ? 'short' : 'video'
+    };
+  }
+
+  function recordSuccessfulLibrarySave(state, options) {
+    const store = getLibraryStore();
+    const safeOptions = options || {};
+    const format = safeOptions.format || 'txt';
+    const record = buildLibraryItemFromExportState(state, format);
+
+    if (!store || !record) {
+      return Promise.resolve();
+    }
+
+    const filename =
+      window.YTTranscriptExport &&
+      typeof window.YTTranscriptExport.createSafeFileName === 'function'
+        ? window.YTTranscriptExport.createSafeFileName(record.title, format)
+        : '';
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.saveTranscriptItem(record))
+      .then(() =>
+        store.recordDownload({
+          itemId: record.id,
+          format: String(format).toLowerCase(),
+          filename,
+          source: safeOptions.source || 'single-video'
+        })
+      )
+      .then(() => {
+        renderLibraryStatusCard();
+      })
+      .catch(() => {});
+
+    return libraryReady;
+  }
+
+  function formatSavedDate(isoValue) {
+    const date = new Date(isoValue || '');
+
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+
+    try {
+      return date.toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric'
+      });
+    } catch (error) {
+      return date.toISOString().slice(0, 10);
+    }
+  }
+
+  function applyLibraryStatusCard(statusResult) {
+    if (!elements.libraryStatusCard) {
+      return;
+    }
+
+    const safeResult = statusResult || { state: 'not-saved' };
+
+    if (safeResult.state === 'already-in-library') {
+      const savedDate = formatSavedDate(safeResult.lastSavedAt || safeResult.firstSavedAt);
+      const formats = Array.isArray(safeResult.formatsAvailable)
+        ? safeResult.formatsAvailable
+            .map((format) => String(format).toUpperCase())
+            .join(', ')
+        : '';
+      const parts = [];
+
+      if (savedDate) {
+        parts.push(`Saved ${savedDate}`);
+      }
+
+      if (formats) {
+        parts.push(formats);
+      }
+
+      if (safeResult.languageLabel) {
+        parts.push(safeResult.languageLabel);
+      }
+
+      elements.libraryStatusCard.classList.add('is-saved');
+      elements.libraryStatusBadge.textContent = 'Already in Library';
+      elements.libraryStatusText.textContent = parts.length
+        ? parts.join(' · ')
+        : 'This transcript is saved in your Library.';
+      elements.libraryStatusCard.hidden = false;
+      return;
+    }
+
+    elements.libraryStatusCard.classList.remove('is-saved');
+    elements.libraryStatusBadge.textContent = 'Not saved yet';
+    elements.libraryStatusText.textContent =
+      'Download this transcript to add it to your Library.';
+    elements.libraryStatusCard.hidden = false;
+  }
+
+  function renderLibraryStatusCard() {
+    const store = getLibraryStore();
+    const statusApi = window.YTTranscriptLibraryStatus;
+    const identity = window.YTTranscriptLibraryIdentity;
+
+    if (!elements.libraryStatusCard) {
+      return;
+    }
+
+    if (
+      sidePanelState.status !== 'loaded' ||
+      !store ||
+      !statusApi ||
+      !identity ||
+      !sidePanelState.videoId
+    ) {
+      elements.libraryStatusCard.hidden = true;
+      return;
+    }
+
+    const itemId = identity.buildVideoItemId(sidePanelState.videoId);
+    const requestedVideoId = sidePanelState.videoId;
+
+    if (!itemId) {
+      elements.libraryStatusCard.hidden = true;
+      return;
+    }
+
+    store
+      .getItem(itemId)
+      .then((savedItem) => {
+        // Ignore a stale lookup if the user navigated to another video.
+        if (sidePanelState.videoId !== requestedVideoId) {
+          return;
+        }
+
+        applyLibraryStatusCard(statusApi.getVideoStatus(savedItem));
+      })
+      .catch(() => {
+        if (elements.libraryStatusCard) {
+          elements.libraryStatusCard.hidden = true;
+        }
+      });
+  }
+
+  function buildChildItemFromBulkVideo(video, format) {
+    const identity = window.YTTranscriptLibraryIdentity;
+    const safeVideo = video || {};
+    const url =
+      safeVideo.url ||
+      (safeVideo.videoId
+        ? `https://www.youtube.com/watch?v=${safeVideo.videoId}`
+        : '');
+    const itemId =
+      identity && typeof identity.buildVideoItemId === 'function'
+        ? identity.buildVideoItemId(safeVideo.videoId || url)
+        : safeVideo.videoId
+          ? `video:${safeVideo.videoId}`
+          : '';
+    const isShort =
+      identity && typeof identity.isShortUrl === 'function'
+        ? identity.isShortUrl(url)
+        : false;
+    const rows = Array.isArray(safeVideo.rows) ? safeVideo.rows : [];
+    const transcriptText =
+      window.YTTranscriptExport &&
+      typeof window.YTTranscriptExport.buildPlainTextTranscript === 'function'
+        ? window.YTTranscriptExport.buildPlainTextTranscript('', '', rows)
+        : '';
+
+    if (!itemId) {
+      return null;
+    }
+
+    return {
+      id: itemId,
+      type: isShort ? 'short' : 'video',
+      videoId: safeVideo.videoId || '',
+      url,
+      title: safeVideo.title || '',
+      channelName: safeVideo.channelName || '',
+      languageLabel: safeVideo.transcriptLanguage || '',
+      transcriptText,
+      transcriptLength: transcriptText.length,
+      formatsAvailable: [String(format || 'txt').toLowerCase()],
+      sourcePageType: isShort ? 'short' : 'video'
+    };
+  }
+
+  // Records each successfully-scanned child transcript and updates the parent
+  // playlist/channel summary after a bulk ZIP export succeeds.
+  function recordBulkLibrarySaves(successes, parent, options) {
+    const store = getLibraryStore();
+    const safeOptions = options || {};
+    const format = String(safeOptions.format || 'txt').toLowerCase();
+    const safeSuccesses = Array.isArray(successes) ? successes : [];
+
+    if (!store || safeSuccesses.length === 0) {
+      return Promise.resolve();
+    }
+
+    libraryReady = libraryReady.catch(() => {});
+
+    safeSuccesses.forEach((video) => {
+      const record = buildChildItemFromBulkVideo(video, format);
+
+      if (!record) {
+        return;
+      }
+
+      libraryReady = libraryReady
+        .then(() => store.saveTranscriptItem(record))
+        .then(() =>
+          store.recordDownload({
+            itemId: record.id,
+            format,
+            filename: video && video.filename ? video.filename : '',
+            source: safeOptions.source || 'bulk'
+          })
+        )
+        .catch(() => {});
+    });
+
+    if (parent && parent.id) {
+      const savedVideoIds = safeSuccesses
+        .map((video) => (video && video.videoId ? video.videoId : ''))
+        .filter(Boolean);
+
+      libraryReady = libraryReady
+        .then(() =>
+          store.saveTranscriptItem(
+            Object.assign({}, parent, {
+              savedVideoCount: savedVideoIds.length,
+              childVideoIds: savedVideoIds,
+              knownVideoIds: savedVideoIds,
+              lastScannedAt: new Date().toISOString()
+            })
+          )
+        )
+        .catch(() => {});
+    }
+
+    return libraryReady;
+  }
+
+  function buildPlaylistParentRecord(exportData) {
+    const identity = window.YTTranscriptLibraryIdentity;
+    const safeData = exportData || {};
+    const parentId =
+      identity && typeof identity.buildPlaylistItemId === 'function'
+        ? identity.buildPlaylistItemId(safeData.playlistId)
+        : safeData.playlistId
+          ? `playlist:${safeData.playlistId}`
+          : '';
+
+    if (!parentId) {
+      return null;
+    }
+
+    return {
+      id: parentId,
+      type: 'playlist',
+      playlistId: safeData.playlistId || '',
+      title: safeData.playlistTitle || '',
+      url: safeData.playlistUrl || '',
+      sourcePageType: 'playlist'
+    };
+  }
+
+  function buildChannelParentRecord(exportData) {
+    const identity = window.YTTranscriptLibraryIdentity;
+    const pageSupport = window.YTTranscriptPageSupport;
+    const safeData = exportData || {};
+    const handle =
+      pageSupport && typeof pageSupport.getChannelHandleFromUrl === 'function'
+        ? pageSupport.getChannelHandleFromUrl(safeData.channelUrl)
+        : '';
+    const parentId =
+      identity && typeof identity.buildChannelItemId === 'function'
+        ? identity.buildChannelItemId(safeData.channelId || '', handle)
+        : '';
+
+    if (!parentId) {
+      return null;
+    }
+
+    return {
+      id: parentId,
+      type: 'channel',
+      channelKey: parentId,
+      handle,
+      title: safeData.channelName || '',
+      url: safeData.channelUrl || '',
+      sourcePageType: 'channel'
+    };
+  }
 
   function getSupportNudgeStorageArea() {
     if (
@@ -368,6 +734,12 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.header.hidden = !showHeaderAndToolbar;
     elements.toolbar.hidden = !showHeaderAndToolbar;
     renderSupportNudge();
+
+    if (stateName === 'loaded') {
+      renderLibraryStatusCard();
+    } else if (elements.libraryStatusCard) {
+      elements.libraryStatusCard.hidden = true;
+    }
     
     const exportDisabled = stateName !== 'loaded';
     elements.btnCopy.disabled = exportDisabled;
@@ -2184,6 +2556,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (didDownload) {
       recordSuccessfulDownloadForSupportNudge();
+      recordSuccessfulLibrarySave(safeState, { format: 'txt' });
     }
 
     return Boolean(didDownload);
@@ -2226,6 +2599,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (didDownload) {
       recordSuccessfulDownloadForSupportNudge();
+      recordSuccessfulLibrarySave(safeState, { format: 'md' });
     }
   }
 
@@ -2259,6 +2633,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (didDownload) {
       recordSuccessfulDownloadForSupportNudge();
+      recordSuccessfulLibrarySave(safeState, { format: 'json' });
     }
   }
 
@@ -2581,6 +2956,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       recordSuccessfulDownloadForSupportNudge();
+      recordBulkLibrarySaves(successfulVideos, buildChannelParentRecord(exportData), {
+        format,
+        source: 'channel'
+      });
     } catch (error) {
       showZipDownloadError(elements.channelHelperText, error);
     } finally {
@@ -2699,6 +3078,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       recordSuccessfulDownloadForSupportNudge();
+      recordBulkLibrarySaves(successfulVideos, buildPlaylistParentRecord(exportData), {
+        format,
+        source: 'playlist'
+      });
     } catch (error) {
       showZipDownloadError(elements.playlistHelperText, error);
     } finally {
