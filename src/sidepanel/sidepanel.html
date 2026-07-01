@@ -25,14 +25,6 @@
         aria-selected="false"
         aria-controls="view-library"
       >Library<span class="tab-nav-count" id="tab-library-count" hidden>0</span></button>
-      <button
-        id="tab-settings"
-        class="tab-nav-btn"
-        type="button"
-        role="tab"
-        aria-selected="false"
-        aria-controls="view-settings"
-      >Settings</button>
     </nav>
     <section class="app-shell" id="view-transcript" role="tabpanel" aria-labelledby="tab-transcript">
       <div class="shell-main">
@@ -433,6 +425,14 @@
         <div class="library-grid" id="library-grid" role="list" aria-label="Saved transcripts"></div>
       </div>
 
+      <div class="library-maintenance" aria-label="Library data actions">
+        <p class="library-maintenance-summary" id="library-maintenance-summary">Loading your Library&hellip;</p>
+        <div class="library-maintenance-actions">
+          <button id="library-export-backup" class="library-maintenance-btn" type="button">Export Library Backup</button>
+          <button id="library-clear-library" class="library-maintenance-btn is-danger" type="button">Clear Library</button>
+        </div>
+      </div>
+
       <p class="library-privacy">
         Your Library is stored locally in your browser. ScribeDock only remembers transcripts you save through the extension.
       </p>
@@ -443,30 +443,6 @@
         <button id="library-detail-back" class="library-detail-back" type="button" aria-label="Back to Library">&larr; Back</button>
       </header>
       <div class="library-detail-body" id="library-detail-body"></div>
-    </section>
-
-    <section class="library-settings" id="view-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-      <header class="library-header">
-        <h1 class="library-heading">Settings</h1>
-        <p class="library-subheading">ScribeDock keeps everything on your device.</p>
-      </header>
-
-      <div class="settings-card">
-        <h2 class="settings-card-title">Privacy</h2>
-        <p class="settings-card-text">
-          Your Library is stored locally in your browser. No account required. No cloud sync. No subscription.
-          ScribeDock only remembers transcripts you save through the extension.
-        </p>
-      </div>
-
-      <div class="settings-card">
-        <h2 class="settings-card-title">Library data</h2>
-        <p class="settings-card-text" id="settings-library-summary">Loading your Library&hellip;</p>
-        <div class="settings-actions">
-          <button id="settings-export-backup" class="action-btn" type="button">Export Library backup</button>
-          <button id="settings-clear-library" class="action-btn is-danger" type="button">Clear Library</button>
-        </div>
-      </div>
     </section>
   </div>
 

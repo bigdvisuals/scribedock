@@ -177,10 +177,13 @@ body::before {
 
 .panel-container > .app-shell,
 .library-view,
-.library-detail,
-.library-settings {
+.library-detail {
   flex: 1 1 auto;
   min-height: 0;
+}
+
+#view-transcript[hidden] {
+  display: none;
 }
 
 .app-shell {
@@ -1892,32 +1895,28 @@ body::before {
    --------------------------------------------------------------------------- */
 
 .library-view,
-.library-detail,
-.library-settings {
+.library-detail {
   display: flex;
   flex-direction: column;
   overflow: hidden;
   margin: 0 6px 6px;
-  border: 1px solid rgba(105, 159, 135, 0.34);
+  border: 1px solid rgba(105, 159, 135, 0.24);
   border-radius: 0 0 14px 14px;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.044), rgba(255, 255, 255, 0.012)),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01)),
     var(--shell);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    var(--shadow-shell);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   backdrop-filter: blur(18px) saturate(140%);
 }
 
 .library-view[hidden],
-.library-detail[hidden],
-.library-settings[hidden] {
+.library-detail[hidden] {
   display: none;
 }
 
 .library-header {
   flex: 0 0 auto;
-  padding: 14px 14px 8px;
+  padding: 12px 14px 8px;
 }
 
 .library-heading {
@@ -1940,7 +1939,7 @@ body::before {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 0 14px 10px;
+  padding: 0 14px 9px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -2114,13 +2113,13 @@ body::before {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 8px 14px;
 }
 
 .library-grid {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 
 .library-empty {
@@ -2159,22 +2158,28 @@ body::before {
 
 .library-card {
   display: flex;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--card-gradient), var(--surface-inset);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  gap: 8px;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .library-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-raised);
+  border-bottom-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.025);
+  box-shadow: none;
 }
 
 .library-card.is-selected {
-  border-color: var(--border-selected);
-  box-shadow: 0 0 0 1px var(--border-selected);
+  margin: 2px 0;
+  padding: 8px;
+  border: 1px solid var(--border-selected);
+  border-radius: 9px;
+  background: var(--accent-bg);
+  box-shadow: none;
 }
 
 .library-card-select {
@@ -2191,17 +2196,17 @@ body::before {
 
 .library-card-thumb {
   flex: 0 0 auto;
-  width: 76px;
-  height: 44px;
-  border-radius: 8px;
+  width: 56px;
+  height: 32px;
+  border-radius: 7px;
   object-fit: cover;
   background: var(--surface-control);
   border: 1px solid var(--border-subtle);
 }
 
 .library-card-thumb.is-avatar {
-  width: 44px;
-  height: 44px;
+  width: 34px;
+  height: 34px;
   border-radius: 999px;
 }
 
@@ -2225,9 +2230,9 @@ body::before {
 .library-card-title {
   margin: 0;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -2278,11 +2283,11 @@ body::before {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 4px;
+  margin-top: 3px;
 }
 
 .library-card-btn {
-  padding: 3px 8px;
+  padding: 2px 7px;
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
   background: var(--surface-control);
@@ -2430,41 +2435,52 @@ body::before {
   cursor: pointer;
 }
 
-/* Settings */
+/* Library maintenance */
 
-.library-settings .library-header {
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.settings-card {
-  margin: 12px 14px 0;
-  padding: 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-inset);
-}
-
-.settings-card-title {
-  margin: 0 0 6px;
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.settings-card-text {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-.settings-actions {
+.library-maintenance {
+  flex: 0 0 auto;
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin-top: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
 }
 
+.library-maintenance-summary {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-muted-token);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.library-maintenance-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.library-maintenance-btn {
+  padding: 3px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.library-maintenance-btn:hover {
+  color: var(--text-primary);
+  background: var(--surface-control);
+}
+
+.library-maintenance-btn.is-danger,
 .action-btn.is-danger {
   color: var(--danger);
   border-color: var(--danger-border);

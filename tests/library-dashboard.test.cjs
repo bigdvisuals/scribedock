@@ -24,15 +24,19 @@ test("side panel loads the search + collections library modules", () => {
   assert.match(sidePanelHtml, /<script src="\.\.\/utils\/libraryCollections\.js"><\/script>/);
 });
 
-test("top tab navigation exposes Transcript, Library, and Settings", () => {
+test("top tab navigation exposes only Transcript and Library", () => {
   assert.match(sidePanelHtml, /id="tab-transcript"[\s\S]*>Transcript</);
   assert.match(sidePanelHtml, /id="tab-library"[\s\S]*>Library/);
-  assert.match(sidePanelHtml, /id="tab-settings"[\s\S]*>Settings</);
+  assert.doesNotMatch(sidePanelHtml, /id="tab-settings"/);
+  assert.doesNotMatch(sidePanelHtml, />Settings</);
   assert.match(sidePanelHtml, /id="view-transcript"/);
   assert.match(sidePanelHtml, /id="view-library"/);
-  assert.match(sidePanelHtml, /id="view-settings"/);
+  assert.doesNotMatch(sidePanelHtml, /id="view-settings"/);
   assert.match(sidePanelScript, /function switchTab\(/);
+  assert.doesNotMatch(sidePanelScript, /switchTab\('settings'\)/);
+  assert.doesNotMatch(sidePanelScript, /tab === 'settings'/);
   assert.match(sidePanelCss, /\.tab-nav \{/);
+  assert.match(sidePanelCss, /#view-transcript\[hidden\]/);
 });
 
 test("library dashboard has search, filters, and sort controls", () => {
@@ -82,8 +86,7 @@ test("library exposes bulk actions (export, tag, collection, delete)", () => {
   assert.match(sidePanelScript, /function setSelectMode\(/);
 });
 
-test("settings view carries the local-privacy copy", () => {
-  assert.match(sidePanelHtml, /id="view-settings"/);
+test("library view carries the local-privacy copy", () => {
   assert.match(
     sidePanelHtml,
     /Your Library is stored locally in your browser\./,
@@ -92,14 +95,20 @@ test("settings view carries the local-privacy copy", () => {
     sidePanelHtml,
     /ScribeDock only remembers transcripts you save through the extension\./,
   );
-  assert.match(sidePanelHtml, /No account required\./);
+  assert.doesNotMatch(sidePanelHtml, /id="view-settings"/);
 });
 
-test("library backup + clear actions exist and are local-only", () => {
-  assert.match(sidePanelHtml, /id="settings-export-backup"/);
-  assert.match(sidePanelHtml, /id="settings-clear-library"/);
+test("library backup + clear actions live inside the Library view", () => {
+  assert.match(sidePanelHtml, /id="library-maintenance-summary"/);
+  assert.match(sidePanelHtml, /id="library-export-backup"/);
+  assert.match(sidePanelHtml, /id="library-clear-library"/);
+  assert.doesNotMatch(sidePanelHtml, /id="settings-export-backup"/);
+  assert.doesNotMatch(sidePanelHtml, /id="settings-clear-library"/);
   assert.match(sidePanelScript, /function exportLibraryBackup\(/);
   assert.match(sidePanelScript, /function clearLibrary\(/);
+  assert.match(sidePanelScript, /maintenanceBackup/);
+  assert.match(sidePanelScript, /maintenanceClear/);
+  assert.match(sidePanelCss, /\.library-maintenance \{/);
 });
 
 test("dashboard never claims videos are downloaded", () => {

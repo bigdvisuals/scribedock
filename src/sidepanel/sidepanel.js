@@ -3563,12 +3563,10 @@ document.addEventListener('DOMContentLoaded', () => {
     tabNav: document.getElementById('tab-nav'),
     tabTranscript: document.getElementById('tab-transcript'),
     tabLibrary: document.getElementById('tab-library'),
-    tabSettings: document.getElementById('tab-settings'),
     tabLibraryCount: document.getElementById('tab-library-count'),
     viewTranscript: document.getElementById('view-transcript'),
     viewLibrary: document.getElementById('view-library'),
     viewDetail: document.getElementById('view-library-detail'),
-    viewSettings: document.getElementById('view-settings'),
     searchInput: document.getElementById('library-search-input'),
     filters: document.getElementById('library-filters'),
     sortSelect: document.getElementById('library-sort-select'),
@@ -3585,9 +3583,9 @@ document.addEventListener('DOMContentLoaded', () => {
     emptyText: document.getElementById('library-empty-text'),
     detailBack: document.getElementById('library-detail-back'),
     detailBody: document.getElementById('library-detail-body'),
-    settingsSummary: document.getElementById('settings-library-summary'),
-    settingsBackup: document.getElementById('settings-export-backup'),
-    settingsClear: document.getElementById('settings-clear-library'),
+    maintenanceSummary: document.getElementById('library-maintenance-summary'),
+    maintenanceBackup: document.getElementById('library-export-backup'),
+    maintenanceClear: document.getElementById('library-clear-library'),
     prompt: document.getElementById('library-prompt'),
     promptTitle: document.getElementById('library-prompt-title'),
     promptInput: document.getElementById('library-prompt-input'),
@@ -3656,14 +3654,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function switchTab(tab) {
-    const validTab =
-      tab === 'library' || tab === 'settings' ? tab : 'transcript';
+    const validTab = tab === 'library' ? 'library' : 'transcript';
 
     libraryState.activeTab = validTab;
 
     const isTranscript = validTab === 'transcript';
     const isLibrary = validTab === 'library';
-    const isSettings = validTab === 'settings';
 
     if (libraryUi.viewTranscript) {
       libraryUi.viewTranscript.hidden = !isTranscript;
@@ -3673,10 +3669,6 @@ document.addEventListener('DOMContentLoaded', () => {
       libraryUi.viewLibrary.hidden = !isLibrary;
     }
 
-    if (libraryUi.viewSettings) {
-      libraryUi.viewSettings.hidden = !isSettings;
-    }
-
     if (!isLibrary && libraryUi.viewDetail) {
       libraryUi.viewDetail.hidden = true;
       libraryState.detailItemId = '';
@@ -3684,8 +3676,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     [
       [libraryUi.tabTranscript, isTranscript],
-      [libraryUi.tabLibrary, isLibrary],
-      [libraryUi.tabSettings, isSettings]
+      [libraryUi.tabLibrary, isLibrary]
     ].forEach(([button, active]) => {
       if (!button) {
         return;
@@ -3697,8 +3688,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (isLibrary) {
       loadLibraryItems();
-    } else if (isSettings) {
-      renderSettingsSummary();
+      renderLibraryMaintenanceSummary();
     }
   }
 
@@ -4635,12 +4625,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // --- Settings ------------------------------------------------------------
+  // --- Library maintenance -------------------------------------------------
 
-  function renderSettingsSummary() {
+  function renderLibraryMaintenanceSummary() {
     const store = getLibraryStore();
 
-    if (!store || !libraryUi.settingsSummary) {
+    if (!store || !libraryUi.maintenanceSummary) {
       return;
     }
 
@@ -4654,7 +4644,7 @@ document.addEventListener('DOMContentLoaded', () => {
           ? window.YTTranscriptLibrarySearch.countByFilter(safeItems)
           : { all: safeItems.length, videos: 0, shorts: 0, playlists: 0, channels: 0 };
 
-        libraryUi.settingsSummary.textContent =
+        libraryUi.maintenanceSummary.textContent =
           counts.all +
           ' saved (' +
           counts.videos + ' videos, ' +
@@ -4663,7 +4653,7 @@ document.addEventListener('DOMContentLoaded', () => {
           counts.channels + ' channels).';
       })
       .catch(() => {
-        libraryUi.settingsSummary.textContent = 'Could not read your Library.';
+        libraryUi.maintenanceSummary.textContent = 'Could not read your Library.';
       });
   }
 
@@ -4734,7 +4724,7 @@ document.addEventListener('DOMContentLoaded', () => {
         libraryState.detailItemId = '';
         renderLibraryGrid();
         updateLibraryTabCount();
-        renderSettingsSummary();
+        renderLibraryMaintenanceSummary();
         showLibraryToast('Library cleared.');
       })
       .catch(() => {});
@@ -4747,9 +4737,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   if (libraryUi.tabLibrary) {
     libraryUi.tabLibrary.addEventListener('click', () => switchTab('library'));
-  }
-  if (libraryUi.tabSettings) {
-    libraryUi.tabSettings.addEventListener('click', () => switchTab('settings'));
   }
 
   if (libraryUi.searchInput) {
@@ -4824,11 +4811,11 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryUi.detailBack.addEventListener('click', closeDetail);
   }
 
-  if (libraryUi.settingsBackup) {
-    libraryUi.settingsBackup.addEventListener('click', exportLibraryBackup);
+  if (libraryUi.maintenanceBackup) {
+    libraryUi.maintenanceBackup.addEventListener('click', exportLibraryBackup);
   }
-  if (libraryUi.settingsClear) {
-    libraryUi.settingsClear.addEventListener('click', clearLibrary);
+  if (libraryUi.maintenanceClear) {
+    libraryUi.maintenanceClear.addEventListener('click', clearLibrary);
   }
 
   if (libraryUi.promptCancel) {
