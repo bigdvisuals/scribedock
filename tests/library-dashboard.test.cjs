@@ -62,7 +62,7 @@ test("library dashboard has search, filters, and sort controls", () => {
   assert.match(sidePanelScript, /queryLibraryItems/);
 });
 
-test("library dashboard renders cards with open, copy, export, and details", () => {
+test("library dashboard renders cards with open, copy, export, and manage", () => {
   assert.match(sidePanelScript, /function renderLibraryCard\(/);
   assert.match(sidePanelScript, /library-card/);
   assert.match(sidePanelScript, /function createThumb\(/);
@@ -70,21 +70,50 @@ test("library dashboard renders cards with open, copy, export, and details", () 
   assert.match(sidePanelScript, /function copyItemTranscript\(/);
   assert.match(sidePanelScript, /function exportItemTranscript\(/);
   assert.match(sidePanelScript, /function openDetail\(/);
+  assert.match(sidePanelScript, /createActionButton\('Open'/);
+  assert.match(sidePanelScript, /createActionButton\('Copy'/);
+  assert.match(sidePanelScript, /createActionButton\('Export'/);
+  assert.match(sidePanelScript, /createActionButton\('Manage'/);
+  assert.doesNotMatch(sidePanelScript, /createActionButton\('Details'/);
   assert.match(sidePanelCss, /\.library-card \{/);
 });
 
-test("library dashboard renders thumbnails and avatars with a safe fallback", () => {
+test("library dashboard renders thumbnails and avatars inside one fixed media slot", () => {
   assert.match(sidePanelScript, /item\.type === 'channel'/);
   assert.match(sidePanelScript, /item\.avatarUrl/);
   assert.match(sidePanelScript, /item\.thumbnailUrl/);
   assert.match(sidePanelScript, /document\.createElement\('img'\)/);
   assert.match(sidePanelScript, /img\.loading = 'lazy'/);
   assert.match(sidePanelScript, /img\.addEventListener\('error'/);
+  assert.match(sidePanelScript, /function createMediaSlot\(/);
   assert.match(sidePanelScript, /function createThumbFallback\(/);
-  assert.match(sidePanelScript, /return createThumbFallback\(item\);/);
+  assert.match(sidePanelScript, /createMediaSlot\(item, 'library-card-media'\)/);
+  assert.match(sidePanelScript, /slot\.appendChild\(createThumbFallback\(item\)\)/);
+  assert.match(sidePanelCss, /\.library-card\s*\{[\s\S]*grid-template-columns:\s*58px minmax\(0, 1fr\);/);
+  assert.match(sidePanelCss, /\.library-card\.has-select\s*\{[\s\S]*grid-template-columns:\s*18px 58px minmax\(0, 1fr\);/);
+  assert.match(sidePanelCss, /\.library-card-media\s*\{[\s\S]*width:\s*58px;[\s\S]*height:\s*36px;/);
   assert.match(sidePanelCss, /\.library-card-thumb \{/);
   assert.match(sidePanelCss, /\.library-card-thumb\.is-avatar \{/);
+  assert.match(sidePanelCss, /\.library-card-media\.is-avatar \.library-card-thumb-fallback \{/);
   assert.match(sidePanelCss, /\.library-card-thumb-fallback \{/);
+});
+
+test("library manage view focuses metadata and organization instead of duplicate quick actions", () => {
+  assert.match(sidePanelScript, /library-detail-hero/);
+  assert.match(sidePanelScript, /createMediaSlot\(item, 'library-detail-media'\)/);
+  assert.match(sidePanelScript, /createDetailSection\('Saved info'\)/);
+  assert.match(sidePanelScript, /createDetailSection\('Organization'\)/);
+  assert.match(sidePanelScript, /appendDetailControlLabel\(tagGroup, 'Tags'\)/);
+  assert.match(sidePanelScript, /appendDetailControlLabel\(collectionGroup, 'Collections'\)/);
+  assert.match(sidePanelScript, /library-manage-favorite/);
+  assert.match(sidePanelScript, /Remove from Library/);
+  assert.match(sidePanelCss, /\.library-detail-hero \{/);
+  assert.match(sidePanelCss, /\.library-detail-media \{/);
+  assert.match(sidePanelCss, /\.library-manage-favorite \{/);
+  assert.match(sidePanelCss, /\.library-detail-danger-btn \{/);
+  assert.doesNotMatch(sidePanelScript, /Open on YouTube/);
+  assert.doesNotMatch(sidePanelScript, /Copy Again/);
+  assert.doesNotMatch(sidePanelScript, /Export Again/);
 });
 
 test("library dashboard has an empty state", () => {

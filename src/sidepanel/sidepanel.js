@@ -3911,9 +3911,11 @@ document.addEventListener('DOMContentLoaded', () => {
     return '';
   }
 
-  function createThumb(item) {
+  function createMediaSlot(item, slotClassName) {
     const isChannel = item.type === 'channel';
     const src = isChannel ? item.avatarUrl : item.thumbnailUrl;
+    const slot = document.createElement('div');
+    slot.className = slotClassName + (isChannel ? ' is-avatar' : '');
 
     if (src) {
       const img = document.createElement('img');
@@ -3927,10 +3929,16 @@ document.addEventListener('DOMContentLoaded', () => {
           img.parentNode.replaceChild(fallback, img);
         }
       });
-      return img;
+      slot.appendChild(img);
+      return slot;
     }
 
-    return createThumbFallback(item);
+    slot.appendChild(createThumbFallback(item));
+    return slot;
+  }
+
+  function createThumb(item) {
+    return createMediaSlot(item, 'library-card-media');
   }
 
   function createThumbFallback(item) {
@@ -3967,6 +3975,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (libraryState.selectMode) {
+      card.classList.add('has-select');
       const selectWrap = document.createElement('div');
       selectWrap.className = 'library-card-select';
       const checkbox = document.createElement('input');
@@ -4006,18 +4015,6 @@ document.addEventListener('DOMContentLoaded', () => {
       main.appendChild(subEl);
     }
 
-    if (Array.isArray(item.tags) && item.tags.length) {
-      const tagsRow = document.createElement('div');
-      tagsRow.className = 'library-card-tags';
-      item.tags.slice(0, 4).forEach((tag) => {
-        const tagEl = document.createElement('span');
-        tagEl.className = 'library-card-tag';
-        tagEl.textContent = '#' + tag;
-        tagsRow.appendChild(tagEl);
-      });
-      main.appendChild(tagsRow);
-    }
-
     const actions = document.createElement('div');
     actions.className = 'library-card-actions';
 
@@ -4026,7 +4023,7 @@ document.addEventListener('DOMContentLoaded', () => {
     favBtn.type = 'button';
     favBtn.setAttribute('aria-label', item.isFavorite ? 'Remove favorite' : 'Add favorite');
     favBtn.setAttribute('aria-pressed', item.isFavorite ? 'true' : 'false');
-    favBtn.textContent = item.isFavorite ? '★' : '☆';
+    favBtn.textContent = item.isFavorite ? '\u2605' : '\u2606';
     favBtn.addEventListener('click', (event) => {
       event.stopPropagation();
       toggleFavorite(item.id, !item.isFavorite);
@@ -4042,7 +4039,7 @@ document.addEventListener('DOMContentLoaded', () => {
       actions.appendChild(createActionButton('Export', () => exportItemTranscript(item)));
     }
 
-    actions.appendChild(createActionButton('Details', () => openDetail(item.id)));
+    actions.appendChild(createActionButton('Manage', () => openDetail(item.id)));
 
     main.appendChild(actions);
     card.appendChild(main);
@@ -4251,15 +4248,48 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function appendMetaLine(container, label, value) {
-    if (!value) {
+  function createDetailSection(titleText, extraClassName) {
+    const section = document.createElement('div');
+    section.className = 'library-detail-section' + (extraClassName ? ' ' + extraClassName : '');
+
+    const title = document.createElement('h3');
+    title.className = 'library-detail-section-title';
+    title.textContent = titleText;
+    section.appendChild(title);
+
+    const body = document.createElement('div');
+    body.className = 'library-detail-section-body';
+    section.appendChild(body);
+
+    return { section, body };
+  }
+
+  function appendDetailInfoRow(container, label, value) {
+    if (value === '' || value === null || typeof value === 'undefined') {
       return;
     }
 
-    const line = document.createElement('div');
-    line.className = 'library-detail-meta';
-    line.textContent = label + ': ' + value;
-    container.appendChild(line);
+    const row = document.createElement('div');
+    row.className = 'library-detail-info-row';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'library-detail-info-label';
+    labelEl.textContent = label;
+
+    const valueEl = document.createElement('span');
+    valueEl.className = 'library-detail-info-value';
+    valueEl.textContent = value;
+
+    row.appendChild(labelEl);
+    row.appendChild(valueEl);
+    container.appendChild(row);
+  }
+
+  function appendDetailControlLabel(container, text) {
+    const label = document.createElement('div');
+    label.className = 'library-detail-control-label';
+    label.textContent = text;
+    container.appendChild(label);
   }
 
   function renderDetail(itemId) {
@@ -4273,90 +4303,76 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!item) {
       const empty = document.createElement('p');
       empty.className = 'library-detail-meta';
+      empty.id = 'library-detail-title';
       empty.textContent = 'This item is no longer in your Library.';
       libraryUi.detailBody.appendChild(empty);
       return;
     }
 
+    const hero = document.createElement('div');
+    hero.className = 'library-detail-hero';
+    hero.appendChild(createMediaSlot(item, 'library-detail-media'));
+
+    const heading = document.createElement('div');
+    heading.className = 'library-detail-heading';
+
     const title = document.createElement('h2');
     title.className = 'library-detail-title';
     title.id = 'library-detail-title';
     title.textContent = item.title || 'Untitled';
-    libraryUi.detailBody.appendChild(title);
+    heading.appendChild(title);
 
-    appendMetaLine(libraryUi.detailBody, 'Type', typeLabel(item));
-    if (item.type !== 'channel') {
-      appendMetaLine(libraryUi.detailBody, 'Channel', item.channelName);
+    const summary = document.createElement('div');
+    summary.className = 'library-detail-meta';
+    summary.textContent = buildCardMeta(item);
+    heading.appendChild(summary);
+
+    if (item.channelName && item.type !== 'channel') {
+      const channel = document.createElement('div');
+      channel.className = 'library-detail-submeta';
+      channel.textContent = item.channelName;
+      heading.appendChild(channel);
     }
-    appendMetaLine(libraryUi.detailBody, 'Language', item.languageLabel);
-    appendMetaLine(libraryUi.detailBody, 'Formats',
-      Array.isArray(item.formatsAvailable) && item.formatsAvailable.length
-        ? item.formatsAvailable.map((f) => String(f).toUpperCase()).join(', ')
-        : '');
-    appendMetaLine(libraryUi.detailBody, 'First saved', formatLibraryDate(item.firstSavedAt));
-    appendMetaLine(libraryUi.detailBody, 'Last saved', formatLibraryDate(item.lastSavedAt));
+
+    hero.appendChild(heading);
+    libraryUi.detailBody.appendChild(hero);
+
+    const saved = createDetailSection('Saved info');
+    appendDetailInfoRow(saved.body, 'Type', typeLabel(item));
+    appendDetailInfoRow(
+      saved.body,
+      'Saved',
+      formatLibraryDate(item.lastSavedAt || item.lastScannedAt || item.firstSavedAt)
+    );
+    if (item.type !== 'channel') {
+      appendDetailInfoRow(saved.body, 'Channel', item.channelName);
+    }
+    appendDetailInfoRow(saved.body, 'Language', item.languageLabel);
+    appendDetailInfoRow(saved.body, 'Format', formatCardFormats(item));
     if (Number(item.saveCount) > 1) {
-      appendMetaLine(libraryUi.detailBody, 'Times saved', String(item.saveCount));
+      appendDetailInfoRow(saved.body, 'Times saved', String(item.saveCount));
     }
     if (item.type === 'playlist') {
-      appendMetaLine(libraryUi.detailBody, 'Saved videos', String(Number(item.savedVideoCount) || 0));
+      appendDetailInfoRow(saved.body, 'Saved videos', String(Number(item.savedVideoCount) || 0));
     }
     if (item.type === 'channel') {
-      appendMetaLine(libraryUi.detailBody, 'Saved transcripts', String(Number(item.savedVideoCount) || 0));
+      appendDetailInfoRow(saved.body, 'Saved transcripts', String(Number(item.savedVideoCount) || 0));
     }
+    libraryUi.detailBody.appendChild(saved.section);
 
-    // Favorite + primary actions
-    const actions = document.createElement('div');
-    actions.className = 'library-detail-actions';
+    const organization = createDetailSection('Organization');
 
     const favBtn = document.createElement('button');
-    favBtn.className = 'action-btn';
+    favBtn.className = 'library-manage-favorite' + (item.isFavorite ? ' is-favorite' : '');
     favBtn.type = 'button';
-    favBtn.textContent = item.isFavorite ? '★ Favorited' : '☆ Favorite';
+    favBtn.setAttribute('aria-pressed', item.isFavorite ? 'true' : 'false');
+    favBtn.textContent = item.isFavorite ? '\u2605 Favorited' : '\u2606 Favorite';
     favBtn.addEventListener('click', () => toggleFavorite(item.id, !item.isFavorite));
-    actions.appendChild(favBtn);
+    organization.body.appendChild(favBtn);
 
-    if (item.url) {
-      const openBtn = document.createElement('button');
-      openBtn.className = 'action-btn';
-      openBtn.type = 'button';
-      openBtn.textContent = 'Open on YouTube';
-      openBtn.addEventListener('click', () => openItemUrl(item));
-      actions.appendChild(openBtn);
-    }
-
-    if (item.type === 'video' || item.type === 'short') {
-      const copyBtn = document.createElement('button');
-      copyBtn.className = 'action-btn';
-      copyBtn.type = 'button';
-      copyBtn.textContent = 'Copy Again';
-      copyBtn.addEventListener('click', () => copyItemTranscript(item));
-      actions.appendChild(copyBtn);
-
-      const exportBtn = document.createElement('button');
-      exportBtn.className = 'action-btn';
-      exportBtn.type = 'button';
-      exportBtn.textContent = 'Export Again';
-      exportBtn.addEventListener('click', () => exportItemTranscript(item));
-      actions.appendChild(exportBtn);
-    }
-
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'action-btn is-danger';
-    deleteBtn.type = 'button';
-    deleteBtn.textContent = 'Remove';
-    deleteBtn.addEventListener('click', () => deleteItems([item.id]));
-    actions.appendChild(deleteBtn);
-
-    libraryUi.detailBody.appendChild(actions);
-
-    // Tags section
-    const tagSection = document.createElement('div');
-    tagSection.className = 'library-detail-section';
-    const tagTitle = document.createElement('h3');
-    tagTitle.className = 'library-detail-section-title';
-    tagTitle.textContent = 'Tags';
-    tagSection.appendChild(tagTitle);
+    const tagGroup = document.createElement('div');
+    tagGroup.className = 'library-detail-control-group';
+    appendDetailControlLabel(tagGroup, 'Tags');
 
     const tagRow = document.createElement('div');
     tagRow.className = 'library-chip-row';
@@ -4370,7 +4386,7 @@ document.addEventListener('DOMContentLoaded', () => {
       remove.className = 'library-chip-remove';
       remove.type = 'button';
       remove.setAttribute('aria-label', 'Remove tag ' + tag);
-      remove.textContent = '×';
+      remove.textContent = '\u00d7';
       remove.addEventListener('click', () => removeTagFromItem(item.id, tagId));
       chip.appendChild(remove);
       tagRow.appendChild(chip);
@@ -4382,16 +4398,12 @@ document.addEventListener('DOMContentLoaded', () => {
     addTag.textContent = '+ Add tag';
     addTag.addEventListener('click', () => promptAddTag([item.id]));
     tagRow.appendChild(addTag);
-    tagSection.appendChild(tagRow);
-    libraryUi.detailBody.appendChild(tagSection);
+    tagGroup.appendChild(tagRow);
+    organization.body.appendChild(tagGroup);
 
-    // Collections section
-    const colSection = document.createElement('div');
-    colSection.className = 'library-detail-section';
-    const colTitle = document.createElement('h3');
-    colTitle.className = 'library-detail-section-title';
-    colTitle.textContent = 'Collections';
-    colSection.appendChild(colTitle);
+    const collectionGroup = document.createElement('div');
+    collectionGroup.className = 'library-detail-control-group';
+    appendDetailControlLabel(collectionGroup, 'Collections');
 
     const colRow = document.createElement('div');
     colRow.className = 'library-chip-row';
@@ -4416,8 +4428,19 @@ document.addEventListener('DOMContentLoaded', () => {
     addCol.textContent = '+ New collection';
     addCol.addEventListener('click', () => promptNewCollection([item.id]));
     colRow.appendChild(addCol);
-    colSection.appendChild(colRow);
-    libraryUi.detailBody.appendChild(colSection);
+    collectionGroup.appendChild(colRow);
+    organization.body.appendChild(collectionGroup);
+
+    libraryUi.detailBody.appendChild(organization.section);
+
+    const danger = createDetailSection('Danger zone', 'is-danger-zone');
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'library-detail-danger-btn';
+    deleteBtn.type = 'button';
+    deleteBtn.textContent = 'Remove from Library';
+    deleteBtn.addEventListener('click', () => deleteItems([item.id]));
+    danger.body.appendChild(deleteBtn);
+    libraryUi.detailBody.appendChild(danger.section);
   }
 
   // --- Tags + collections mutations ---------------------------------------
