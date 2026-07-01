@@ -84,6 +84,8 @@ document.addEventListener('DOMContentLoaded', () => {
     bulkExportFormatChannelLabel: document.getElementById('bulk-export-format-channel-label'),
     bulkExportFormatChannelMenu: document.getElementById('bulk-export-format-channel-menu'),
     btnDownloadChannelZip: document.getElementById('btn-download-channel-zip'),
+    btnDownloadChannelNew: document.getElementById('btn-download-channel-new'),
+    channelLibraryStatus: document.getElementById('channel-library-status'),
     playlistTitle: document.getElementById('playlist-title'),
     playlistStatusPill: document.getElementById('playlist-status-pill'),
     playlistVisibleCount: document.getElementById('playlist-visible-count'),
@@ -103,6 +105,8 @@ document.addEventListener('DOMContentLoaded', () => {
     bulkExportFormatPlaylistLabel: document.getElementById('bulk-export-format-label'),
     bulkExportFormatPlaylistMenu: document.getElementById('bulk-export-format-menu'),
     btnDownloadPlaylistZip: document.getElementById('btn-download-playlist-zip'),
+    btnDownloadPlaylistNew: document.getElementById('btn-download-playlist-new'),
+    playlistLibraryStatus: document.getElementById('playlist-library-status'),
     libraryStatusWrap: document.getElementById('library-status-wrap'),
     libraryStatusPill: document.getElementById('library-status-pill'),
     libraryStatusPopover: document.getElementById('library-status-popover'),
@@ -2245,6 +2249,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!hasAnyResults) {
       elements.channelSummary.hidden = true;
       elements.channelSummary.textContent = '';
+      hideCollectionLibraryStatus('channel');
       return;
     }
 
@@ -2254,6 +2259,8 @@ document.addEventListener('DOMContentLoaded', () => {
       : isCancelled
       ? `Scan cancelled. ${successCount} available transcripts can still be downloaded.`
       : `Scan complete. ${successCount} available transcripts, ${failureCount} unavailable.`;
+
+    maybeRefreshCollectionLibraryStatus('channel');
   }
 
   function renderPlaylistMode(pageContext, scanState) {
@@ -2365,12 +2372,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!hasAnyResults) {
       elements.playlistSummary.hidden = true;
       elements.playlistSummary.textContent = '';
+      hideCollectionLibraryStatus('playlist');
       return;
     }
 
     elements.playlistSummary.hidden = false;
     elements.playlistSummary.textContent =
       `Playlist scan complete. ${successCount} downloaded, ${failureCount} skipped.`;
+
+    maybeRefreshCollectionLibraryStatus('playlist');
   }
 
   async function loadTranscriptState(options = {}) {
@@ -3055,11 +3065,160 @@ document.addEventListener('DOMContentLoaded', () => {
     return [successfulVideos];
   }
 
-  async function downloadChannelZip() {
+  // Reads the saved-video id set from the Library so playlist/channel flows can
+  // tell how many scanned transcripts are already saved vs. new.
+  function getSavedVideoIdSet() {
+    const store = getLibraryStore();
+    const statusApi = window.YTTranscriptLibraryStatus;
+
+    if (!store || !statusApi || typeof statusApi.buildSavedVideoIdSet !== 'function') {
+      return Promise.resolve({});
+    }
+
+    return store
+      .getAllItems()
+      .then((items) => statusApi.buildSavedVideoIdSet(items))
+      .catch(() => ({}));
+  }
+
+  // Given a fetched exportData, split its successes into already-saved vs new.
+  function splitExportSuccessesBySaved(exportData) {
+    const successes = exportData && Array.isArray(exportData.successes)
+      ? exportData.successes
+      : [];
+
+    return getSavedVideoIdSet().then((savedSet) => {
+      const newVideos = [];
+      const savedVideos = [];
+
+      successes.forEach((video) => {
+        if (video && video.videoId && savedSet[video.videoId]) {
+          savedVideos.push(video);
+        } else {
+          newVideos.push(video);
+        }
+      });
+
+      return {
+        total: successes.length,
+        savedCount: savedVideos.length,
+        newCount: newVideos.length,
+        newVideos,
+        savedVideos
+      };
+    });
+  }
+
+  // Tracks the last-rendered collection-status signature per mode so we only
+  // re-query the tab when the scan results actually change (renders are frequent).
+  const collectionStatusSignatures = { channel: '', playlist: '' };
+
+  function hideCollectionLibraryStatus(mode) {
+    const isChannel = mode === 'channel';
+    const statusEl = isChannel ? elements.channelLibraryStatus : elements.playlistLibraryStatus;
+    const newButton = isChannel ? elements.btnDownloadChannelNew : elements.btnDownloadPlaylistNew;
+
+    collectionStatusSignatures[mode] = '';
+
+    if (statusEl) {
+      statusEl.hidden = true;
+    }
+
+    if (newButton) {
+      newButton.hidden = true;
+    }
+  }
+
+  // Refreshes the saved/new status at most once per distinct scan result, and
+  // never while a ZIP is being prepared.
+  function maybeRefreshCollectionLibraryStatus(mode) {
     if (sidePanelState.isPreparingZip) {
       return;
     }
 
+    const isChannel = mode === 'channel';
+    const zipButton = isChannel ? elements.btnDownloadChannelZip : elements.btnDownloadPlaylistZip;
+
+    if (!zipButton || zipButton.hidden) {
+      hideCollectionLibraryStatus(mode);
+      return;
+    }
+
+    const signature = mode + ':' + (zipButton.textContent || '');
+
+    if (collectionStatusSignatures[mode] === signature) {
+      return;
+    }
+
+    collectionStatusSignatures[mode] = signature;
+    refreshCollectionLibraryStatus(mode);
+  }
+
+  // Renders "X of Y already saved · Z new available" and toggles the
+  // Download New Only button for a playlist or channel.
+  function refreshCollectionLibraryStatus(mode) {
+    const isChannel = mode === 'channel';
+    const statusEl = isChannel ? elements.channelLibraryStatus : elements.playlistLibraryStatus;
+    const newButton = isChannel ? elements.btnDownloadChannelNew : elements.btnDownloadPlaylistNew;
+    const zipButton = isChannel ? elements.btnDownloadChannelZip : elements.btnDownloadPlaylistZip;
+    const messageType = isChannel ? 'GET_CHANNEL_EXPORT_DATA' : 'GET_PLAYLIST_EXPORT_DATA';
+
+    if (!statusEl || !newButton || !zipButton) {
+      return Promise.resolve();
+    }
+
+    // Only meaningful once the ZIP button is available (a scan produced results).
+    if (zipButton.hidden || getLibraryStore() === null) {
+      statusEl.hidden = true;
+      newButton.hidden = true;
+      return Promise.resolve();
+    }
+
+    return sendMessageToTab({ type: messageType })
+      .then((exportData) => splitExportSuccessesBySaved(exportData))
+      .then((split) => {
+        if (!split || split.total === 0) {
+          statusEl.hidden = true;
+          newButton.hidden = true;
+          return;
+        }
+
+        const noun = isChannel ? 'transcripts' : 'videos';
+
+        statusEl.hidden = false;
+        statusEl.innerHTML = '';
+        const savedLine = document.createElement('span');
+        savedLine.appendChild(document.createTextNode(
+          split.savedCount + ' of ' + split.total + ' ' + noun + ' already saved'
+        ));
+        statusEl.appendChild(savedLine);
+
+        if (split.newCount > 0) {
+          const newLine = document.createElement('div');
+          const strong = document.createElement('strong');
+          strong.textContent = split.newCount + ' new';
+          newLine.appendChild(strong);
+          newLine.appendChild(document.createTextNode(' available to download.'));
+          statusEl.appendChild(newLine);
+        }
+
+        newButton.hidden = split.newCount === 0;
+        newButton.disabled = split.newCount === 0 || sidePanelState.isPreparingZip;
+        newButton.textContent = 'Download New Only (' + split.newCount + ')';
+      })
+      .catch(() => {
+        statusEl.hidden = true;
+        newButton.hidden = true;
+      });
+  }
+
+  async function downloadChannelZip(options) {
+    if (sidePanelState.isPreparingZip) {
+      return;
+    }
+
+    const safeOptions = options || {};
+    const newOnly = Boolean(safeOptions.newOnly);
     const originalText = elements.btnDownloadChannelZip.textContent;
     const exportHelpers = window.YTTranscriptExport;
     const zipCtor = window.JSZip;
@@ -3067,11 +3226,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     sidePanelState.isPreparingZip = true;
     elements.btnDownloadChannelZip.disabled = true;
+    if (elements.btnDownloadChannelNew) {
+      elements.btnDownloadChannelNew.disabled = true;
+    }
     elements.bulkExportFormatChannel.disabled = true;
     elements.btnDownloadChannelZip.textContent = 'Preparing ZIP...';
 
     try {
       const exportData = await sendMessageToTab({ type: 'GET_CHANNEL_EXPORT_DATA' });
+
+      if (newOnly && exportData && Array.isArray(exportData.successes)) {
+        const split = await splitExportSuccessesBySaved(exportData);
+        exportData.successes = split.newVideos;
+
+        if (exportData.successes.length === 0) {
+          throw new Error('Every available transcript is already in your Library.');
+        }
+      }
 
       if (!exportHelpers) {
         throw new Error('Export tools were not loaded. Close and reopen the side panel.');
@@ -3170,12 +3341,19 @@ document.addEventListener('DOMContentLoaded', () => {
       elements.bulkExportFormatChannel.disabled = false;
       elements.btnDownloadChannelZip.disabled = false;
       elements.btnDownloadChannelZip.textContent = originalText;
+      refreshCollectionLibraryStatus('channel');
     }
   }
 
   elements.btnDownloadChannelZip.addEventListener('click', () => {
     downloadChannelZip();
   });
+
+  if (elements.btnDownloadChannelNew) {
+    elements.btnDownloadChannelNew.addEventListener('click', () => {
+      downloadChannelZip({ newOnly: true });
+    });
+  }
 
   elements.btnScanPlaylist.addEventListener('click', async () => {
     await sendMessageToTab({ type: 'SCAN_PLAYLIST_TRANSCRIPTS' });
@@ -3187,13 +3365,15 @@ document.addEventListener('DOMContentLoaded', () => {
     loadTranscriptState();
   });
 
-  async function downloadPlaylistZip() {
+  async function downloadPlaylistZip(options) {
     if (
       sidePanelState.isPreparingZip ||
       (sidePanelState.playlistScanState && sidePanelState.playlistScanState.status === 'scanning')
     ) {
       return;
     }
+    const safeOptions = options || {};
+    const newOnly = Boolean(safeOptions.newOnly);
     const exportHelpers = window.YTTranscriptExport;
     const zipCtor = window.JSZip;
     const format = getBulkExportFormat('playlist');
@@ -3201,6 +3381,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     sidePanelState.isPreparingZip = true;
     elements.btnDownloadPlaylistZip.disabled = true;
+    if (elements.btnDownloadPlaylistNew) {
+      elements.btnDownloadPlaylistNew.disabled = true;
+    }
     elements.bulkExportFormatPlaylist.disabled = true;
     elements.btnDownloadPlaylistZip.textContent = 'Preparing ZIP...';
 
@@ -3221,6 +3404,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (!exportData || !Array.isArray(exportData.successes) || exportData.successes.length === 0) {
         throw new Error('No downloaded transcripts are ready for this ZIP.');
+      }
+
+      if (newOnly) {
+        const split = await splitExportSuccessesBySaved(exportData);
+        exportData.successes = split.newVideos;
+
+        if (exportData.successes.length === 0) {
+          throw new Error('Every available transcript is already in your Library.');
+        }
       }
 
       const downloadedAt = new Date().toISOString();
@@ -3292,12 +3484,19 @@ document.addEventListener('DOMContentLoaded', () => {
       elements.bulkExportFormatPlaylist.disabled = false;
       elements.btnDownloadPlaylistZip.disabled = false;
       elements.btnDownloadPlaylistZip.textContent = originalText;
+      refreshCollectionLibraryStatus('playlist');
     }
   }
 
   elements.btnDownloadPlaylistZip.addEventListener('click', () => {
     downloadPlaylistZip();
   });
+
+  if (elements.btnDownloadPlaylistNew) {
+    elements.btnDownloadPlaylistNew.addEventListener('click', () => {
+      downloadPlaylistZip({ newOnly: true });
+    });
+  }
 
   elements.btnJumpCurrent.addEventListener('click', () => {
     resumeAutoScroll();

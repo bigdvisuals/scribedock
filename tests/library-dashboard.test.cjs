@@ -107,6 +107,30 @@ test("dashboard never claims videos are downloaded", () => {
   assert.doesNotMatch(sidePanelScript, /video downloaded/i);
 });
 
+test("playlist and channel views expose Download New Only", () => {
+  assert.match(sidePanelHtml, /id="btn-download-channel-new"[\s\S]*>Download New Only</);
+  assert.match(sidePanelHtml, /id="btn-download-playlist-new"[\s\S]*>Download New Only</);
+  assert.match(sidePanelHtml, /id="channel-library-status"/);
+  assert.match(sidePanelHtml, /id="playlist-library-status"/);
+  assert.match(sidePanelCss, /\.library-collection-status \{/);
+});
+
+test("Download New Only downloads only unsaved transcripts", () => {
+  assert.match(sidePanelScript, /function splitExportSuccessesBySaved\(/);
+  assert.match(sidePanelScript, /function refreshCollectionLibraryStatus\(/);
+  assert.match(sidePanelScript, /downloadChannelZip\(\{ newOnly: true \}\)/);
+  assert.match(sidePanelScript, /downloadPlaylistZip\(\{ newOnly: true \}\)/);
+  // New-only export must filter successes down to videos not already saved.
+  assert.match(sidePanelScript, /exportData\.successes = split\.newVideos;/);
+  assert.match(sidePanelScript, /already in your Library/);
+});
+
+test("collection status uses saved-vs-new wording, not download claims", () => {
+  assert.match(sidePanelScript, /already saved/);
+  assert.match(sidePanelScript, /new['\s]/);
+  assert.doesNotMatch(sidePanelScript, /videos downloaded to your Library/i);
+});
+
 test("the dashboard adds no new Chrome permissions", () => {
   const allowedPermissions = ["downloads", "sidePanel", "scripting", "storage", "tabs"];
 

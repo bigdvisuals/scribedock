@@ -2607,3 +2607,34 @@ body::before {
 .library-toast[hidden] {
   display: none;
 }
+
+/* Playlist/channel "already saved" status + Download New Only */
+
+.library-collection-status {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.library-collection-status[hidden] {
+  display: none;
+}
+
+.library-collection-status strong {
+  color: var(--accent-strong);
+}
+
+.library-new-only {
+  color: var(--accent-strong);
+  border-color: var(--border-selected);
+  background: var(--accent-bg);
+}
+
+.library-new-only[hidden] {
+  display: none;
+}
