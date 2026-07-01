@@ -103,9 +103,12 @@ document.addEventListener('DOMContentLoaded', () => {
     bulkExportFormatPlaylistLabel: document.getElementById('bulk-export-format-label'),
     bulkExportFormatPlaylistMenu: document.getElementById('bulk-export-format-menu'),
     btnDownloadPlaylistZip: document.getElementById('btn-download-playlist-zip'),
-    libraryStatusCard: document.getElementById('library-status-card'),
-    libraryStatusBadge: document.getElementById('library-status-badge'),
-    libraryStatusText: document.getElementById('library-status-text')
+    libraryStatusWrap: document.getElementById('library-status-wrap'),
+    libraryStatusPill: document.getElementById('library-status-pill'),
+    libraryStatusPopover: document.getElementById('library-status-popover'),
+    libraryStatusPopoverTitle: document.getElementById('library-status-popover-title'),
+    libraryStatusPopoverMeta: document.getElementById('library-status-popover-meta'),
+    libraryStatusRemove: document.getElementById('library-status-remove')
   };
 
   let currentTabId = null;
@@ -128,6 +131,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let openBulkFormatMenuMode = '';
   let focusedLanguageOptionIndex = -1;
   let supportNudgeReady = Promise.resolve();
+  let isLibraryStatusPopoverOpen = false;
+  let currentLibraryStatusItemId = '';
   let libraryStore = null;
   let libraryReady = Promise.resolve();
   const sidePanelState = {
@@ -284,7 +289,8 @@ document.addEventListener('DOMContentLoaded', () => {
         })
       )
       .then(() => {
-        renderLibraryStatusCard();
+        renderLibraryStatusPill();
+        refreshLibraryAfterSave();
       })
       .catch(() => {});
 
@@ -309,56 +315,196 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function applyLibraryStatusCard(statusResult) {
-    if (!elements.libraryStatusCard) {
+  function buildLibraryStatusMeta(statusResult) {
+    const safeResult = statusResult || {};
+    const savedDate = formatSavedDate(safeResult.lastSavedAt || safeResult.firstSavedAt);
+    const formats = Array.isArray(safeResult.formatsAvailable)
+      ? safeResult.formatsAvailable
+          .map((format) => String(format).toUpperCase())
+          .join(', ')
+      : '';
+    const parts = [];
+
+    if (savedDate) {
+      parts.push(`Saved ${savedDate}`);
+    }
+
+    if (formats) {
+      parts.push(formats);
+    }
+
+    if (safeResult.languageLabel) {
+      parts.push(safeResult.languageLabel);
+    }
+
+    return parts.join(' · ');
+  }
+
+  function closeLibraryStatusPopover(options) {
+    const safeOptions = options || {};
+
+    if (!elements.libraryStatusPopover || !elements.libraryStatusPill) {
+      return;
+    }
+
+    elements.libraryStatusPopover.hidden = true;
+    elements.libraryStatusPill.setAttribute('aria-expanded', 'false');
+    isLibraryStatusPopoverOpen = false;
+    clearLibraryStatusPopoverPosition();
+
+    if (safeOptions.restoreFocus) {
+      elements.libraryStatusPill.focus();
+    }
+  }
+
+  function clearLibraryStatusPopoverPosition() {
+    if (!elements.libraryStatusPopover) {
+      return;
+    }
+
+    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-top');
+    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-left');
+    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-width');
+    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-max-height');
+  }
+
+  function positionLibraryStatusPopover() {
+    if (
+      !isLibraryStatusPopoverOpen ||
+      !elements.libraryStatusPill ||
+      !elements.libraryStatusPopover
+    ) {
+      return;
+    }
+
+    const triggerRect = elements.libraryStatusPill.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 320;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 480;
+    const edgePadding = viewportWidth <= 360 ? 10 : 12;
+    const preferredWidth = Math.min(236, Math.max(204, viewportWidth - (edgePadding * 2)));
+    const maxLeft = Math.max(edgePadding, viewportWidth - preferredWidth - edgePadding);
+    const left = Math.min(Math.max(edgePadding, triggerRect.right - preferredWidth), maxLeft);
+    const belowTop = triggerRect.bottom + 8;
+    const measuredHeight = elements.libraryStatusPopover.offsetHeight || 132;
+    const availableBelow = viewportHeight - belowTop - edgePadding;
+    const canFitBelow = availableBelow >= Math.min(measuredHeight, 132);
+    const top = canFitBelow
+      ? belowTop
+      : Math.max(edgePadding, triggerRect.top - measuredHeight - 8);
+    const maxHeight = Math.max(96, viewportHeight - top - edgePadding);
+
+    elements.libraryStatusPopover.style.setProperty('--library-status-popover-top', `${top}px`);
+    elements.libraryStatusPopover.style.setProperty('--library-status-popover-left', `${left}px`);
+    elements.libraryStatusPopover.style.setProperty('--library-status-popover-width', `${preferredWidth}px`);
+    elements.libraryStatusPopover.style.setProperty('--library-status-popover-max-height', `${maxHeight}px`);
+  }
+
+  function openLibraryStatusPopover() {
+    if (
+      !elements.libraryStatusPopover ||
+      !elements.libraryStatusPill ||
+      !elements.libraryStatusPill.classList.contains('is-saved')
+    ) {
+      return;
+    }
+
+    if (isLanguageMenuOpen) {
+      closeLanguageMenu();
+    }
+
+    elements.libraryStatusPopover.hidden = false;
+    elements.libraryStatusPill.setAttribute('aria-expanded', 'true');
+    isLibraryStatusPopoverOpen = true;
+    positionLibraryStatusPopover();
+  }
+
+  function toggleLibraryStatusPopover() {
+    if (isLibraryStatusPopoverOpen) {
+      closeLibraryStatusPopover({ restoreFocus: true });
+      return;
+    }
+
+    openLibraryStatusPopover();
+  }
+
+  function hideLibraryStatusPill() {
+    closeLibraryStatusPopover();
+    currentLibraryStatusItemId = '';
+
+    if (elements.libraryStatusWrap) {
+      elements.libraryStatusWrap.hidden = true;
+    }
+  }
+
+  function applyLibraryStatusPill(statusResult, itemId) {
+    if (!elements.libraryStatusWrap || !elements.libraryStatusPill) {
       return;
     }
 
     const safeResult = statusResult || { state: 'not-saved' };
+    const isSaved = safeResult.state === 'already-in-library';
+    const meta = buildLibraryStatusMeta(safeResult);
 
-    if (safeResult.state === 'already-in-library') {
-      const savedDate = formatSavedDate(safeResult.lastSavedAt || safeResult.firstSavedAt);
-      const formats = Array.isArray(safeResult.formatsAvailable)
-        ? safeResult.formatsAvailable
-            .map((format) => String(format).toUpperCase())
-            .join(', ')
-        : '';
-      const parts = [];
+    closeLibraryStatusPopover();
+    currentLibraryStatusItemId = isSaved ? itemId || '' : '';
+    elements.libraryStatusWrap.hidden = false;
+    elements.libraryStatusPill.classList.toggle('is-saved', isSaved);
+    elements.libraryStatusPill.classList.toggle('is-unsaved', !isSaved);
+    elements.libraryStatusPill.textContent = isSaved ? 'In Library' : 'Not in Library';
+    elements.libraryStatusPill.title = isSaved
+      ? meta || 'Transcript saved in your Library.'
+      : 'Transcript not saved in Library.';
+    elements.libraryStatusPill.setAttribute('aria-disabled', isSaved ? 'false' : 'true');
+    elements.libraryStatusPill.tabIndex = isSaved ? 0 : -1;
 
-      if (savedDate) {
-        parts.push(`Saved ${savedDate}`);
-      }
-
-      if (formats) {
-        parts.push(formats);
-      }
-
-      if (safeResult.languageLabel) {
-        parts.push(safeResult.languageLabel);
-      }
-
-      elements.libraryStatusCard.classList.add('is-saved');
-      elements.libraryStatusBadge.textContent = 'Already in Library';
-      elements.libraryStatusText.textContent = parts.length
-        ? parts.join(' · ')
-        : 'This transcript is saved in your Library.';
-      elements.libraryStatusCard.hidden = false;
-      return;
+    if (elements.libraryStatusPopoverTitle) {
+      elements.libraryStatusPopoverTitle.textContent = 'In Library';
     }
 
-    elements.libraryStatusCard.classList.remove('is-saved');
-    elements.libraryStatusBadge.textContent = 'Not saved yet';
-    elements.libraryStatusText.textContent =
-      'Download this transcript to add it to your Library.';
-    elements.libraryStatusCard.hidden = false;
+    if (elements.libraryStatusPopoverMeta) {
+      elements.libraryStatusPopoverMeta.textContent =
+        meta || 'Transcript saved in your Library.';
+    }
+
+    if (elements.libraryStatusRemove) {
+      elements.libraryStatusRemove.disabled = !isSaved;
+      elements.libraryStatusRemove.textContent = 'Remove';
+    }
   }
 
-  function renderLibraryStatusCard() {
+  function removeCurrentLibraryItemFromPill() {
+    const store = getLibraryStore();
+    const itemId = currentLibraryStatusItemId;
+
+    if (!store || !itemId || !elements.libraryStatusRemove) {
+      return Promise.resolve();
+    }
+
+    const originalText = elements.libraryStatusRemove.textContent;
+    elements.libraryStatusRemove.disabled = true;
+    elements.libraryStatusRemove.textContent = 'Removing...';
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.deleteItem(itemId))
+      .then(() => {
+        closeLibraryStatusPopover({ restoreFocus: true });
+        applyLibraryStatusPill({ state: 'not-saved' }, '');
+      })
+      .catch(() => {
+        elements.libraryStatusRemove.disabled = false;
+        elements.libraryStatusRemove.textContent = originalText;
+      });
+
+    return libraryReady;
+  }
+
+  function renderLibraryStatusPill() {
     const store = getLibraryStore();
     const statusApi = window.YTTranscriptLibraryStatus;
     const identity = window.YTTranscriptLibraryIdentity;
 
-    if (!elements.libraryStatusCard) {
+    if (!elements.libraryStatusWrap) {
       return;
     }
 
@@ -369,7 +515,7 @@ document.addEventListener('DOMContentLoaded', () => {
       !identity ||
       !sidePanelState.videoId
     ) {
-      elements.libraryStatusCard.hidden = true;
+      hideLibraryStatusPill();
       return;
     }
 
@@ -377,7 +523,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const requestedVideoId = sidePanelState.videoId;
 
     if (!itemId) {
-      elements.libraryStatusCard.hidden = true;
+      hideLibraryStatusPill();
       return;
     }
 
@@ -389,12 +535,10 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
 
-        applyLibraryStatusCard(statusApi.getVideoStatus(savedItem));
+        applyLibraryStatusPill(statusApi.getVideoStatus(savedItem), itemId);
       })
       .catch(() => {
-        if (elements.libraryStatusCard) {
-          elements.libraryStatusCard.hidden = true;
-        }
+        hideLibraryStatusPill();
       });
   }
 
@@ -494,6 +638,12 @@ document.addEventListener('DOMContentLoaded', () => {
         )
         .catch(() => {});
     }
+
+    libraryReady = libraryReady
+      .then(() => {
+        refreshLibraryAfterSave();
+      })
+      .catch(() => {});
 
     return libraryReady;
   }
@@ -736,9 +886,9 @@ document.addEventListener('DOMContentLoaded', () => {
     renderSupportNudge();
 
     if (stateName === 'loaded') {
-      renderLibraryStatusCard();
-    } else if (elements.libraryStatusCard) {
-      elements.libraryStatusCard.hidden = true;
+      renderLibraryStatusPill();
+    } else {
+      hideLibraryStatusPill();
     }
     
     const exportDisabled = stateName !== 'loaded';
@@ -2509,7 +2659,55 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  if (elements.libraryStatusPill) {
+    elements.libraryStatusPill.addEventListener('click', (event) => {
+      if (elements.libraryStatusPill.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
+
+      event.stopPropagation();
+      toggleLibraryStatusPopover();
+    });
+
+    elements.libraryStatusPill.addEventListener('keydown', (event) => {
+      if (elements.libraryStatusPill.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
+
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        toggleLibraryStatusPopover();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeLibraryStatusPopover({ restoreFocus: true });
+      }
+    });
+  }
+
+  if (elements.libraryStatusRemove) {
+    elements.libraryStatusRemove.addEventListener('click', (event) => {
+      event.stopPropagation();
+      removeCurrentLibraryItemFromPill();
+    });
+  }
+
+  document.addEventListener('click', (event) => {
+    const clickedLibraryStatus =
+      elements.libraryStatusWrap && elements.libraryStatusWrap.contains(event.target);
+    const clickedLibraryPopover =
+      elements.libraryStatusPopover && elements.libraryStatusPopover.contains(event.target);
+
+    if (
+      isLibraryStatusPopoverOpen &&
+      !clickedLibraryStatus &&
+      !clickedLibraryPopover
+    ) {
+      closeLibraryStatusPopover();
+    }
+  });
+
   window.addEventListener('resize', positionLanguageMenu);
+  window.addEventListener('resize', positionLibraryStatusPopover);
 
   elements.transcriptContainer.addEventListener('scroll', () => {
     if (sidePanelState.status !== 'loaded' || isProgrammaticScroll) return;
@@ -2523,6 +2721,11 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isLibraryStatusPopoverOpen) {
+      closeLibraryStatusPopover({ restoreFocus: true });
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
       e.preventDefault();
       elements.searchInput.focus();
@@ -3152,6 +3355,1311 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
   });
+
+
+  // ===========================================================================
+  // ScribeDock Library dashboard controller (Phase 2)
+  // ===========================================================================
+  const libraryUi = {
+    tabNav: document.getElementById('tab-nav'),
+    tabTranscript: document.getElementById('tab-transcript'),
+    tabLibrary: document.getElementById('tab-library'),
+    tabSettings: document.getElementById('tab-settings'),
+    tabLibraryCount: document.getElementById('tab-library-count'),
+    viewTranscript: document.getElementById('view-transcript'),
+    viewLibrary: document.getElementById('view-library'),
+    viewDetail: document.getElementById('view-library-detail'),
+    viewSettings: document.getElementById('view-settings'),
+    searchInput: document.getElementById('library-search-input'),
+    filters: document.getElementById('library-filters'),
+    sortSelect: document.getElementById('library-sort-select'),
+    selectToggle: document.getElementById('library-select-toggle'),
+    bulkbar: document.getElementById('library-bulkbar'),
+    bulkCount: document.getElementById('library-bulk-count'),
+    bulkExport: document.getElementById('library-bulk-export'),
+    bulkTag: document.getElementById('library-bulk-tag'),
+    bulkCollection: document.getElementById('library-bulk-collection'),
+    bulkDelete: document.getElementById('library-bulk-delete'),
+    body: document.getElementById('library-body'),
+    grid: document.getElementById('library-grid'),
+    empty: document.getElementById('library-empty'),
+    emptyText: document.getElementById('library-empty-text'),
+    detailBack: document.getElementById('library-detail-back'),
+    detailBody: document.getElementById('library-detail-body'),
+    settingsSummary: document.getElementById('settings-library-summary'),
+    settingsBackup: document.getElementById('settings-export-backup'),
+    settingsClear: document.getElementById('settings-clear-library'),
+    prompt: document.getElementById('library-prompt'),
+    promptTitle: document.getElementById('library-prompt-title'),
+    promptInput: document.getElementById('library-prompt-input'),
+    promptOptions: document.getElementById('library-prompt-options'),
+    promptCancel: document.getElementById('library-prompt-cancel'),
+    promptConfirm: document.getElementById('library-prompt-confirm'),
+    toast: document.getElementById('library-toast')
+  };
+
+  const libraryState = {
+    activeTab: 'transcript',
+    filter: 'all',
+    sort: 'newest',
+    query: '',
+    items: [],
+    collections: [],
+    selectMode: false,
+    selected: {},
+    detailItemId: '',
+    loaded: false
+  };
+
+  let libraryOrganizer = null;
+  let toastTimer = null;
+
+  function getLibraryOrganizer() {
+    if (libraryOrganizer) {
+      return libraryOrganizer;
+    }
+
+    const store = getLibraryStore();
+    const collectionsApi = window.YTTranscriptLibraryCollections;
+
+    if (
+      !store ||
+      !collectionsApi ||
+      typeof collectionsApi.createLibraryOrganizer !== 'function'
+    ) {
+      return null;
+    }
+
+    try {
+      libraryOrganizer = collectionsApi.createLibraryOrganizer({ store });
+    } catch (error) {
+      libraryOrganizer = null;
+    }
+
+    return libraryOrganizer;
+  }
+
+  function showLibraryToast(message) {
+    if (!libraryUi.toast) {
+      return;
+    }
+
+    libraryUi.toast.textContent = message;
+    libraryUi.toast.hidden = false;
+
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+    }
+
+    toastTimer = setTimeout(() => {
+      libraryUi.toast.hidden = true;
+    }, 2600);
+  }
+
+  function switchTab(tab) {
+    const validTab =
+      tab === 'library' || tab === 'settings' ? tab : 'transcript';
+
+    libraryState.activeTab = validTab;
+
+    const isTranscript = validTab === 'transcript';
+    const isLibrary = validTab === 'library';
+    const isSettings = validTab === 'settings';
+
+    if (libraryUi.viewTranscript) {
+      libraryUi.viewTranscript.hidden = !isTranscript;
+    }
+
+    if (libraryUi.viewLibrary) {
+      libraryUi.viewLibrary.hidden = !isLibrary;
+    }
+
+    if (libraryUi.viewSettings) {
+      libraryUi.viewSettings.hidden = !isSettings;
+    }
+
+    if (!isLibrary && libraryUi.viewDetail) {
+      libraryUi.viewDetail.hidden = true;
+      libraryState.detailItemId = '';
+    }
+
+    [
+      [libraryUi.tabTranscript, isTranscript],
+      [libraryUi.tabLibrary, isLibrary],
+      [libraryUi.tabSettings, isSettings]
+    ].forEach(([button, active]) => {
+      if (!button) {
+        return;
+      }
+
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    if (isLibrary) {
+      loadLibraryItems();
+    } else if (isSettings) {
+      renderSettingsSummary();
+    }
+  }
+
+  function formatLibraryDate(isoValue) {
+    return formatSavedDate(isoValue);
+  }
+
+  function getItemById(itemId) {
+    return libraryState.items.filter((item) => item && item.id === itemId)[0] || null;
+  }
+
+  function loadLibraryItems() {
+    const store = getLibraryStore();
+    const organizer = getLibraryOrganizer();
+    const searchApi = window.YTTranscriptLibrarySearch;
+
+    if (!store || !searchApi) {
+      renderLibraryGrid();
+      return Promise.resolve();
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.getAllItems())
+      .then((items) => {
+        const safeItems = Array.isArray(items) ? items : [];
+
+        if (organizer && typeof organizer.decorateItems === 'function') {
+          return organizer.decorateItems(safeItems);
+        }
+
+        return safeItems;
+      })
+      .then((decorated) => {
+        libraryState.items = Array.isArray(decorated) ? decorated : [];
+        libraryState.loaded = true;
+        return organizer && typeof organizer.listCollections === 'function'
+          ? organizer.listCollections()
+          : [];
+      })
+      .then((collections) => {
+        libraryState.collections = Array.isArray(collections) ? collections : [];
+        renderLibraryGrid();
+        updateLibraryTabCount();
+      })
+      .catch(() => {
+        renderLibraryGrid();
+      });
+
+    return libraryReady;
+  }
+
+  // Called after any successful save/bulk save. Keeps the tab badge fresh, and
+  // reloads the grid when the Library tab is currently on screen.
+  function refreshLibraryAfterSave() {
+    const store = getLibraryStore();
+
+    if (!store) {
+      return;
+    }
+
+    if (libraryState.activeTab === 'library') {
+      loadLibraryItems();
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.getAllItems())
+      .then((items) => {
+        libraryState.items = Array.isArray(items) ? items : [];
+        updateLibraryTabCount();
+      })
+      .catch(() => {});
+  }
+
+  function updateLibraryTabCount() {
+    if (!libraryUi.tabLibraryCount) {
+      return;
+    }
+
+    const count = libraryState.items.length;
+
+    if (count > 0) {
+      libraryUi.tabLibraryCount.textContent = count > 99 ? '99+' : String(count);
+      libraryUi.tabLibraryCount.hidden = false;
+    } else {
+      libraryUi.tabLibraryCount.hidden = true;
+    }
+  }
+
+  function getVisibleItems() {
+    const searchApi = window.YTTranscriptLibrarySearch;
+
+    if (!searchApi || typeof searchApi.queryLibraryItems !== 'function') {
+      return libraryState.items.slice();
+    }
+
+    return searchApi.queryLibraryItems(libraryState.items, {
+      filter: libraryState.filter,
+      sort: libraryState.sort,
+      query: libraryState.query
+    });
+  }
+
+  function typeLabel(item) {
+    switch (item && item.type) {
+      case 'short':
+        return 'Short';
+      case 'playlist':
+        return 'Playlist';
+      case 'channel':
+        return 'Channel';
+      default:
+        return 'Video';
+    }
+  }
+
+  function buildCardMeta(item) {
+    const parts = [typeLabel(item)];
+
+    if (item.channelName && item.type !== 'channel') {
+      parts.push(item.channelName);
+    }
+
+    const savedDate = formatLibraryDate(item.lastSavedAt || item.lastScannedAt || item.firstSavedAt);
+
+    if (savedDate) {
+      parts.push('Saved ' + savedDate);
+    }
+
+    return parts.join(' · ');
+  }
+
+  function buildCardSub(item) {
+    if (item.type === 'playlist') {
+      const saved = Number(item.savedVideoCount) || 0;
+      const missing = Number(item.missingVideoCount) || 0;
+      const sub = saved + ' transcript' + (saved === 1 ? '' : 's') + ' saved';
+
+      return missing > 0 ? sub + ' · ' + missing + ' new available' : sub;
+    }
+
+    if (item.type === 'channel') {
+      const saved = Number(item.savedVideoCount) || 0;
+      return saved + ' saved transcript' + (saved === 1 ? '' : 's');
+    }
+
+    const bits = [];
+
+    if (item.languageLabel) {
+      bits.push(item.languageLabel);
+    }
+
+    if (Array.isArray(item.formatsAvailable) && item.formatsAvailable.length) {
+      bits.push(item.formatsAvailable.map((f) => String(f).toUpperCase()).join(', '));
+    }
+
+    return bits.join(' · ');
+  }
+
+  function createThumb(item) {
+    const isChannel = item.type === 'channel';
+    const src = isChannel ? item.avatarUrl : item.thumbnailUrl;
+
+    if (src) {
+      const img = document.createElement('img');
+      img.className = 'library-card-thumb' + (isChannel ? ' is-avatar' : '');
+      img.src = src;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.addEventListener('error', () => {
+        const fallback = createThumbFallback(item);
+        if (img.parentNode) {
+          img.parentNode.replaceChild(fallback, img);
+        }
+      });
+      return img;
+    }
+
+    return createThumbFallback(item);
+  }
+
+  function createThumbFallback(item) {
+    const fallback = document.createElement('div');
+    fallback.className =
+      'library-card-thumb library-card-thumb-fallback' +
+      (item.type === 'channel' ? ' is-avatar' : '');
+    const letter = (item.title || typeLabel(item) || '?').trim().charAt(0).toUpperCase();
+    fallback.textContent = letter || '?';
+    fallback.setAttribute('aria-hidden', 'true');
+    return fallback;
+  }
+
+  function createActionButton(label, handler) {
+    const button = document.createElement('button');
+    button.className = 'library-card-btn';
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      handler();
+    });
+    return button;
+  }
+
+  function renderLibraryCard(item) {
+    const card = document.createElement('div');
+    card.className = 'library-card';
+    card.setAttribute('role', 'listitem');
+    card.dataset.itemId = item.id;
+
+    if (libraryState.selected[item.id]) {
+      card.classList.add('is-selected');
+    }
+
+    if (libraryState.selectMode) {
+      const selectWrap = document.createElement('div');
+      selectWrap.className = 'library-card-select';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = Boolean(libraryState.selected[item.id]);
+      checkbox.setAttribute('aria-label', 'Select ' + (item.title || 'item'));
+      checkbox.addEventListener('click', (event) => {
+        event.stopPropagation();
+      });
+      checkbox.addEventListener('change', () => {
+        toggleSelection(item.id, checkbox.checked);
+      });
+      selectWrap.appendChild(checkbox);
+      card.appendChild(selectWrap);
+    }
+
+    card.appendChild(createThumb(item));
+
+    const main = document.createElement('div');
+    main.className = 'library-card-main';
+
+    const title = document.createElement('h3');
+    title.className = 'library-card-title';
+    title.textContent = item.title || 'Untitled';
+    main.appendChild(title);
+
+    const meta = document.createElement('div');
+    meta.className = 'library-card-meta';
+    meta.textContent = buildCardMeta(item);
+    main.appendChild(meta);
+
+    const sub = buildCardSub(item);
+    if (sub) {
+      const subEl = document.createElement('div');
+      subEl.className = 'library-card-sub';
+      subEl.textContent = sub;
+      main.appendChild(subEl);
+    }
+
+    if (Array.isArray(item.tags) && item.tags.length) {
+      const tagsRow = document.createElement('div');
+      tagsRow.className = 'library-card-tags';
+      item.tags.slice(0, 4).forEach((tag) => {
+        const tagEl = document.createElement('span');
+        tagEl.className = 'library-card-tag';
+        tagEl.textContent = '#' + tag;
+        tagsRow.appendChild(tagEl);
+      });
+      main.appendChild(tagsRow);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'library-card-actions';
+
+    const favBtn = document.createElement('button');
+    favBtn.className = 'library-card-fav' + (item.isFavorite ? ' is-favorite' : '');
+    favBtn.type = 'button';
+    favBtn.setAttribute('aria-label', item.isFavorite ? 'Remove favorite' : 'Add favorite');
+    favBtn.setAttribute('aria-pressed', item.isFavorite ? 'true' : 'false');
+    favBtn.textContent = item.isFavorite ? '★' : '☆';
+    favBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleFavorite(item.id, !item.isFavorite);
+    });
+    actions.appendChild(favBtn);
+
+    if (item.url) {
+      actions.appendChild(createActionButton('Open', () => openItemUrl(item)));
+    }
+
+    if (item.type === 'video' || item.type === 'short') {
+      actions.appendChild(createActionButton('Copy', () => copyItemTranscript(item)));
+      actions.appendChild(createActionButton('Export', () => exportItemTranscript(item)));
+    }
+
+    actions.appendChild(createActionButton('Details', () => openDetail(item.id)));
+
+    main.appendChild(actions);
+    card.appendChild(main);
+
+    card.addEventListener('click', () => {
+      if (libraryState.selectMode) {
+        toggleSelection(item.id, !libraryState.selected[item.id]);
+        renderLibraryGrid();
+      } else {
+        openDetail(item.id);
+      }
+    });
+
+    return card;
+  }
+
+  function renderLibraryGrid() {
+    if (!libraryUi.grid) {
+      return;
+    }
+
+    const visible = getVisibleItems();
+
+    libraryUi.grid.textContent = '';
+
+    if (libraryState.items.length === 0) {
+      libraryUi.empty.hidden = false;
+      libraryUi.emptyText.textContent =
+        'Save a transcript from any YouTube video, Short, playlist, or channel to start building your Library.';
+      libraryUi.grid.hidden = true;
+      return;
+    }
+
+    if (visible.length === 0) {
+      libraryUi.empty.hidden = false;
+      libraryUi.emptyText.textContent = 'No saved transcripts match your search or filter.';
+      libraryUi.grid.hidden = true;
+      return;
+    }
+
+    libraryUi.empty.hidden = true;
+    libraryUi.grid.hidden = false;
+
+    const fragment = document.createDocumentFragment();
+    visible.forEach((item) => {
+      fragment.appendChild(renderLibraryCard(item));
+    });
+    libraryUi.grid.appendChild(fragment);
+  }
+
+  function openItemUrl(item) {
+    if (!item || !item.url) {
+      return;
+    }
+
+    if (chrome && chrome.tabs && typeof chrome.tabs.create === 'function') {
+      chrome.tabs.create({ url: item.url });
+    } else {
+      window.open(item.url, '_blank', 'noopener');
+    }
+  }
+
+  function copyItemTranscript(item) {
+    const text = item && item.transcriptText ? item.transcriptText : '';
+
+    if (!text) {
+      showLibraryToast('No transcript text stored for this item.');
+      return;
+    }
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => showLibraryToast('Transcript copied.'))
+        .catch(() => showLibraryToast('Copy failed.'));
+    } else {
+      showLibraryToast('Copy is not available here.');
+    }
+  }
+
+  function exportItemTranscript(item) {
+    const exportHelpers = window.YTTranscriptExport;
+    const text = item && item.transcriptText ? item.transcriptText : '';
+
+    if (!text || !exportHelpers || typeof exportHelpers.downloadTextFile !== 'function') {
+      showLibraryToast('No transcript text stored for this item.');
+      return;
+    }
+
+    const filename =
+      typeof exportHelpers.createSafeFileName === 'function'
+        ? exportHelpers.createSafeFileName(item.title || 'transcript', 'txt')
+        : 'transcript.txt';
+    const didDownload = exportHelpers.downloadTextFile(filename, text, document);
+
+    if (didDownload) {
+      const store = getLibraryStore();
+
+      if (store && typeof store.recordDownload === 'function') {
+        libraryReady = libraryReady
+          .catch(() => {})
+          .then(() =>
+            store.recordDownload({
+              itemId: item.id,
+              format: 'txt',
+              filename,
+              source: 'library-reexport'
+            })
+          )
+          .catch(() => {});
+      }
+
+      showLibraryToast('Transcript exported.');
+    }
+  }
+
+  function toggleFavorite(itemId, next) {
+    const store = getLibraryStore();
+
+    if (!store || typeof store.setFavorite !== 'function') {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.setFavorite(itemId, next))
+      .then(() => {
+        const item = getItemById(itemId);
+        if (item) {
+          item.isFavorite = Boolean(next);
+        }
+        renderLibraryGrid();
+        if (libraryState.detailItemId === itemId) {
+          renderDetail(itemId);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function toggleSelection(itemId, next) {
+    if (next) {
+      libraryState.selected[itemId] = true;
+    } else {
+      delete libraryState.selected[itemId];
+    }
+
+    updateBulkbar();
+  }
+
+  function getSelectedIds() {
+    return Object.keys(libraryState.selected);
+  }
+
+  function updateBulkbar() {
+    if (!libraryUi.bulkbar) {
+      return;
+    }
+
+    const count = getSelectedIds().length;
+    libraryUi.bulkbar.hidden = !libraryState.selectMode;
+    libraryUi.bulkCount.textContent = count + ' selected';
+  }
+
+  function setSelectMode(next) {
+    libraryState.selectMode = Boolean(next);
+
+    if (!libraryState.selectMode) {
+      libraryState.selected = {};
+    }
+
+    if (libraryUi.selectToggle) {
+      libraryUi.selectToggle.setAttribute('aria-pressed', libraryState.selectMode ? 'true' : 'false');
+      libraryUi.selectToggle.textContent = libraryState.selectMode ? 'Done' : 'Select';
+    }
+
+    updateBulkbar();
+    renderLibraryGrid();
+  }
+
+
+  // --- Detail view ---------------------------------------------------------
+
+  function openDetail(itemId) {
+    libraryState.detailItemId = itemId;
+
+    if (libraryUi.viewLibrary) {
+      libraryUi.viewLibrary.hidden = true;
+    }
+
+    if (libraryUi.viewDetail) {
+      libraryUi.viewDetail.hidden = false;
+    }
+
+    renderDetail(itemId);
+  }
+
+  function closeDetail() {
+    libraryState.detailItemId = '';
+
+    if (libraryUi.viewDetail) {
+      libraryUi.viewDetail.hidden = true;
+    }
+
+    if (libraryUi.viewLibrary && libraryState.activeTab === 'library') {
+      libraryUi.viewLibrary.hidden = false;
+    }
+  }
+
+  function appendMetaLine(container, label, value) {
+    if (!value) {
+      return;
+    }
+
+    const line = document.createElement('div');
+    line.className = 'library-detail-meta';
+    line.textContent = label + ': ' + value;
+    container.appendChild(line);
+  }
+
+  function renderDetail(itemId) {
+    if (!libraryUi.detailBody) {
+      return;
+    }
+
+    const item = getItemById(itemId);
+    libraryUi.detailBody.textContent = '';
+
+    if (!item) {
+      const empty = document.createElement('p');
+      empty.className = 'library-detail-meta';
+      empty.textContent = 'This item is no longer in your Library.';
+      libraryUi.detailBody.appendChild(empty);
+      return;
+    }
+
+    const title = document.createElement('h2');
+    title.className = 'library-detail-title';
+    title.id = 'library-detail-title';
+    title.textContent = item.title || 'Untitled';
+    libraryUi.detailBody.appendChild(title);
+
+    appendMetaLine(libraryUi.detailBody, 'Type', typeLabel(item));
+    if (item.type !== 'channel') {
+      appendMetaLine(libraryUi.detailBody, 'Channel', item.channelName);
+    }
+    appendMetaLine(libraryUi.detailBody, 'Language', item.languageLabel);
+    appendMetaLine(libraryUi.detailBody, 'Formats',
+      Array.isArray(item.formatsAvailable) && item.formatsAvailable.length
+        ? item.formatsAvailable.map((f) => String(f).toUpperCase()).join(', ')
+        : '');
+    appendMetaLine(libraryUi.detailBody, 'First saved', formatLibraryDate(item.firstSavedAt));
+    appendMetaLine(libraryUi.detailBody, 'Last saved', formatLibraryDate(item.lastSavedAt));
+    if (Number(item.saveCount) > 1) {
+      appendMetaLine(libraryUi.detailBody, 'Times saved', String(item.saveCount));
+    }
+    if (item.type === 'playlist') {
+      appendMetaLine(libraryUi.detailBody, 'Saved videos', String(Number(item.savedVideoCount) || 0));
+    }
+    if (item.type === 'channel') {
+      appendMetaLine(libraryUi.detailBody, 'Saved transcripts', String(Number(item.savedVideoCount) || 0));
+    }
+
+    // Favorite + primary actions
+    const actions = document.createElement('div');
+    actions.className = 'library-detail-actions';
+
+    const favBtn = document.createElement('button');
+    favBtn.className = 'action-btn';
+    favBtn.type = 'button';
+    favBtn.textContent = item.isFavorite ? '★ Favorited' : '☆ Favorite';
+    favBtn.addEventListener('click', () => toggleFavorite(item.id, !item.isFavorite));
+    actions.appendChild(favBtn);
+
+    if (item.url) {
+      const openBtn = document.createElement('button');
+      openBtn.className = 'action-btn';
+      openBtn.type = 'button';
+      openBtn.textContent = 'Open on YouTube';
+      openBtn.addEventListener('click', () => openItemUrl(item));
+      actions.appendChild(openBtn);
+    }
+
+    if (item.type === 'video' || item.type === 'short') {
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'action-btn';
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy Again';
+      copyBtn.addEventListener('click', () => copyItemTranscript(item));
+      actions.appendChild(copyBtn);
+
+      const exportBtn = document.createElement('button');
+      exportBtn.className = 'action-btn';
+      exportBtn.type = 'button';
+      exportBtn.textContent = 'Export Again';
+      exportBtn.addEventListener('click', () => exportItemTranscript(item));
+      actions.appendChild(exportBtn);
+    }
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'action-btn is-danger';
+    deleteBtn.type = 'button';
+    deleteBtn.textContent = 'Remove';
+    deleteBtn.addEventListener('click', () => deleteItems([item.id]));
+    actions.appendChild(deleteBtn);
+
+    libraryUi.detailBody.appendChild(actions);
+
+    // Tags section
+    const tagSection = document.createElement('div');
+    tagSection.className = 'library-detail-section';
+    const tagTitle = document.createElement('h3');
+    tagTitle.className = 'library-detail-section-title';
+    tagTitle.textContent = 'Tags';
+    tagSection.appendChild(tagTitle);
+
+    const tagRow = document.createElement('div');
+    tagRow.className = 'library-chip-row';
+
+    (Array.isArray(item.tags) ? item.tags : []).forEach((tag, index) => {
+      const tagId = Array.isArray(item.tagIds) ? item.tagIds[index] : 'tag:' + tag;
+      const chip = document.createElement('span');
+      chip.className = 'library-chip';
+      chip.textContent = '#' + tag;
+      const remove = document.createElement('button');
+      remove.className = 'library-chip-remove';
+      remove.type = 'button';
+      remove.setAttribute('aria-label', 'Remove tag ' + tag);
+      remove.textContent = '×';
+      remove.addEventListener('click', () => removeTagFromItem(item.id, tagId));
+      chip.appendChild(remove);
+      tagRow.appendChild(chip);
+    });
+
+    const addTag = document.createElement('button');
+    addTag.className = 'library-chip-add';
+    addTag.type = 'button';
+    addTag.textContent = '+ Add tag';
+    addTag.addEventListener('click', () => promptAddTag([item.id]));
+    tagRow.appendChild(addTag);
+    tagSection.appendChild(tagRow);
+    libraryUi.detailBody.appendChild(tagSection);
+
+    // Collections section
+    const colSection = document.createElement('div');
+    colSection.className = 'library-detail-section';
+    const colTitle = document.createElement('h3');
+    colTitle.className = 'library-detail-section-title';
+    colTitle.textContent = 'Collections';
+    colSection.appendChild(colTitle);
+
+    const colRow = document.createElement('div');
+    colRow.className = 'library-chip-row';
+    const itemCollectionIds = Array.isArray(item.collectionIds) ? item.collectionIds : [];
+
+    libraryState.collections.forEach((collection) => {
+      const active = itemCollectionIds.indexOf(collection.id) !== -1;
+      const chip = document.createElement('button');
+      chip.className = 'library-chip' + (active ? ' is-active' : '');
+      chip.type = 'button';
+      chip.textContent = collection.name;
+      chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+      chip.addEventListener('click', () => {
+        toggleItemCollection(item.id, collection.id, !active);
+      });
+      colRow.appendChild(chip);
+    });
+
+    const addCol = document.createElement('button');
+    addCol.className = 'library-chip-add';
+    addCol.type = 'button';
+    addCol.textContent = '+ New collection';
+    addCol.addEventListener('click', () => promptNewCollection([item.id]));
+    colRow.appendChild(addCol);
+    colSection.appendChild(colRow);
+    libraryUi.detailBody.appendChild(colSection);
+  }
+
+  // --- Tags + collections mutations ---------------------------------------
+
+  function removeTagFromItem(itemId, tagId) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer || !tagId) {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => organizer.removeTagFromItem(itemId, tagId))
+      .then(() => loadLibraryItems())
+      .then(() => {
+        if (libraryState.detailItemId === itemId) {
+          renderDetail(itemId);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function toggleItemCollection(itemId, collectionId, next) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer) {
+      return;
+    }
+
+    const action = next
+      ? organizer.addItemToCollection(itemId, collectionId)
+      : organizer.removeItemFromCollection(itemId, collectionId);
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => action)
+      .then(() => loadLibraryItems())
+      .then(() => {
+        if (libraryState.detailItemId === itemId) {
+          renderDetail(itemId);
+        }
+      })
+      .catch(() => {});
+  }
+
+  function applyTagToItems(itemIds, label) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer || !label) {
+      return;
+    }
+
+    libraryReady = libraryReady.catch(() => {});
+    (itemIds || []).forEach((itemId) => {
+      libraryReady = libraryReady
+        .then(() => organizer.addTagToItem(itemId, label))
+        .catch(() => {});
+    });
+    libraryReady = libraryReady
+      .then(() => loadLibraryItems())
+      .then(() => {
+        if (libraryState.detailItemId) {
+          renderDetail(libraryState.detailItemId);
+        }
+        showLibraryToast('Tag added.');
+      })
+      .catch(() => {});
+  }
+
+  function createCollectionAndAssign(itemIds, name) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer || !name) {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => organizer.createCollection(name))
+      .then((collection) => {
+        let chain = Promise.resolve();
+        (itemIds || []).forEach((itemId) => {
+          chain = chain.then(() => organizer.addItemToCollection(itemId, collection.id));
+        });
+        return chain;
+      })
+      .then(() => loadLibraryItems())
+      .then(() => {
+        if (libraryState.detailItemId) {
+          renderDetail(libraryState.detailItemId);
+        }
+        showLibraryToast('Collection created.');
+      })
+      .catch(() => {});
+  }
+
+  function moveItemsToExistingCollection(itemIds, collectionId) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer || !collectionId) {
+      return;
+    }
+
+    libraryReady = libraryReady.catch(() => {});
+    (itemIds || []).forEach((itemId) => {
+      libraryReady = libraryReady
+        .then(() => organizer.addItemToCollection(itemId, collectionId))
+        .catch(() => {});
+    });
+    libraryReady = libraryReady
+      .then(() => loadLibraryItems())
+      .then(() => showLibraryToast('Moved to collection.'))
+      .catch(() => {});
+  }
+
+  function deleteItems(itemIds) {
+    const store = getLibraryStore();
+    const ids = Array.isArray(itemIds) ? itemIds.filter(Boolean) : [];
+
+    if (!store || ids.length === 0) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      ids.length === 1
+        ? 'Remove this transcript from your Library?'
+        : 'Remove ' + ids.length + ' transcripts from your Library?'
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    libraryReady = libraryReady.catch(() => {});
+    ids.forEach((itemId) => {
+      libraryReady = libraryReady
+        .then(() => store.deleteItem(itemId))
+        .catch(() => {});
+    });
+    libraryReady = libraryReady
+      .then(() => {
+        ids.forEach((itemId) => {
+          delete libraryState.selected[itemId];
+        });
+        if (ids.indexOf(libraryState.detailItemId) !== -1) {
+          closeDetail();
+        }
+        return loadLibraryItems();
+      })
+      .then(() => {
+        updateBulkbar();
+        showLibraryToast('Removed from Library.');
+      })
+      .catch(() => {});
+  }
+
+  // --- Bulk actions --------------------------------------------------------
+
+  function bulkExportSelected() {
+    const ids = getSelectedIds();
+    let exported = 0;
+
+    ids.forEach((itemId) => {
+      const item = getItemById(itemId);
+      if (item && (item.type === 'video' || item.type === 'short') && item.transcriptText) {
+        exportItemTranscript(item);
+        exported += 1;
+      }
+    });
+
+    if (exported === 0) {
+      showLibraryToast('Selected items have no exportable transcript text.');
+    }
+  }
+
+  // --- Prompt modal --------------------------------------------------------
+
+  let promptHandler = null;
+
+  function openPrompt(config) {
+    if (!libraryUi.prompt) {
+      return;
+    }
+
+    promptHandler = config.onConfirm || null;
+    libraryUi.promptTitle.textContent = config.title || 'Enter value';
+    libraryUi.promptInput.value = config.value || '';
+    libraryUi.promptInput.placeholder = config.placeholder || '';
+    libraryUi.promptConfirm.textContent = config.confirmLabel || 'Save';
+
+    libraryUi.promptOptions.textContent = '';
+    const options = Array.isArray(config.options) ? config.options : [];
+
+    if (options.length) {
+      options.forEach((option) => {
+        const button = document.createElement('button');
+        button.className = 'library-prompt-option';
+        button.type = 'button';
+        button.textContent = option.label;
+        button.addEventListener('click', () => {
+          closePrompt();
+          if (typeof option.onSelect === 'function') {
+            option.onSelect();
+          }
+        });
+        libraryUi.promptOptions.appendChild(button);
+      });
+      libraryUi.promptOptions.hidden = false;
+    } else {
+      libraryUi.promptOptions.hidden = true;
+    }
+
+    libraryUi.prompt.hidden = false;
+    libraryUi.promptInput.focus();
+  }
+
+  function closePrompt() {
+    if (libraryUi.prompt) {
+      libraryUi.prompt.hidden = true;
+    }
+    promptHandler = null;
+  }
+
+  function confirmPrompt() {
+    const value = libraryUi.promptInput ? libraryUi.promptInput.value.trim() : '';
+    const handler = promptHandler;
+
+    closePrompt();
+
+    if (handler && value) {
+      handler(value);
+    }
+  }
+
+  function promptAddTag(itemIds) {
+    openPrompt({
+      title: 'Add tag',
+      placeholder: '#ai, #school, #research',
+      confirmLabel: 'Add tag',
+      onConfirm: (value) => applyTagToItems(itemIds, value)
+    });
+  }
+
+  function promptNewCollection(itemIds) {
+    openPrompt({
+      title: 'New collection',
+      placeholder: 'Coding, Business, Research',
+      confirmLabel: 'Create',
+      onConfirm: (value) => createCollectionAndAssign(itemIds, value)
+    });
+  }
+
+  function promptMoveToCollection(itemIds) {
+    const options = libraryState.collections.map((collection) => ({
+      label: collection.name,
+      onSelect: () => moveItemsToExistingCollection(itemIds, collection.id)
+    }));
+
+    openPrompt({
+      title: 'Move to collection',
+      placeholder: 'New collection name',
+      confirmLabel: 'Create & move',
+      options: options,
+      onConfirm: (value) => createCollectionAndAssign(itemIds, value)
+    });
+  }
+
+  // --- Settings ------------------------------------------------------------
+
+  function renderSettingsSummary() {
+    const store = getLibraryStore();
+
+    if (!store || !libraryUi.settingsSummary) {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.getAllItems())
+      .then((items) => {
+        const safeItems = Array.isArray(items) ? items : [];
+        const counts = window.YTTranscriptLibrarySearch &&
+          typeof window.YTTranscriptLibrarySearch.countByFilter === 'function'
+          ? window.YTTranscriptLibrarySearch.countByFilter(safeItems)
+          : { all: safeItems.length, videos: 0, shorts: 0, playlists: 0, channels: 0 };
+
+        libraryUi.settingsSummary.textContent =
+          counts.all +
+          ' saved (' +
+          counts.videos + ' videos, ' +
+          counts.shorts + ' Shorts, ' +
+          counts.playlists + ' playlists, ' +
+          counts.channels + ' channels).';
+      })
+      .catch(() => {
+        libraryUi.settingsSummary.textContent = 'Could not read your Library.';
+      });
+  }
+
+  function exportLibraryBackup() {
+    const store = getLibraryStore();
+    const organizer = getLibraryOrganizer();
+    const exportHelpers = window.YTTranscriptExport;
+
+    if (!store || !exportHelpers || typeof exportHelpers.downloadTextFile !== 'function') {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() =>
+        Promise.all([
+          store.getAllItems(),
+          organizer && organizer.listCollections ? organizer.listCollections() : [],
+          organizer && organizer.listTags ? organizer.listTags() : []
+        ])
+      )
+      .then((results) => {
+        const backup = {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          items: results[0] || [],
+          collections: results[1] || [],
+          tags: results[2] || []
+        };
+        const filename = 'scribedock-library-' + new Date().toISOString().slice(0, 10) + '.json';
+        const didDownload = exportHelpers.downloadTextFile(
+          filename,
+          JSON.stringify(backup, null, 2),
+          document,
+          'application/json;charset=utf-8'
+        );
+
+        if (didDownload) {
+          showLibraryToast('Library backup exported.');
+        }
+      })
+      .catch(() => {
+        showLibraryToast('Backup failed.');
+      });
+  }
+
+  function clearLibrary() {
+    const store = getLibraryStore();
+
+    if (!store || typeof store.clear !== 'function') {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      'Clear your entire Library? This removes every saved transcript record and cannot be undone.'
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.clear())
+      .then(() => {
+        libraryState.items = [];
+        libraryState.selected = {};
+        libraryState.detailItemId = '';
+        renderLibraryGrid();
+        updateLibraryTabCount();
+        renderSettingsSummary();
+        showLibraryToast('Library cleared.');
+      })
+      .catch(() => {});
+  }
+
+  // --- Event wiring --------------------------------------------------------
+
+  if (libraryUi.tabTranscript) {
+    libraryUi.tabTranscript.addEventListener('click', () => switchTab('transcript'));
+  }
+  if (libraryUi.tabLibrary) {
+    libraryUi.tabLibrary.addEventListener('click', () => switchTab('library'));
+  }
+  if (libraryUi.tabSettings) {
+    libraryUi.tabSettings.addEventListener('click', () => switchTab('settings'));
+  }
+
+  if (libraryUi.searchInput) {
+    libraryUi.searchInput.addEventListener('input', (event) => {
+      libraryState.query = event.target.value || '';
+      renderLibraryGrid();
+    });
+  }
+
+  if (libraryUi.filters) {
+    libraryUi.filters.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-library-filter]');
+      if (!button) {
+        return;
+      }
+
+      libraryState.filter = button.getAttribute('data-library-filter') || 'all';
+
+      Array.prototype.forEach.call(
+        libraryUi.filters.querySelectorAll('[data-library-filter]'),
+        (el) => {
+          const active = el === button;
+          el.classList.toggle('is-active', active);
+          el.setAttribute('aria-selected', active ? 'true' : 'false');
+        }
+      );
+
+      renderLibraryGrid();
+    });
+  }
+
+  if (libraryUi.sortSelect) {
+    libraryUi.sortSelect.addEventListener('change', (event) => {
+      libraryState.sort = event.target.value || 'newest';
+      renderLibraryGrid();
+    });
+  }
+
+  if (libraryUi.selectToggle) {
+    libraryUi.selectToggle.addEventListener('click', () => setSelectMode(!libraryState.selectMode));
+  }
+
+  if (libraryUi.bulkExport) {
+    libraryUi.bulkExport.addEventListener('click', bulkExportSelected);
+  }
+  if (libraryUi.bulkTag) {
+    libraryUi.bulkTag.addEventListener('click', () => {
+      const ids = getSelectedIds();
+      if (ids.length) {
+        promptAddTag(ids);
+      }
+    });
+  }
+  if (libraryUi.bulkCollection) {
+    libraryUi.bulkCollection.addEventListener('click', () => {
+      const ids = getSelectedIds();
+      if (ids.length) {
+        promptMoveToCollection(ids);
+      }
+    });
+  }
+  if (libraryUi.bulkDelete) {
+    libraryUi.bulkDelete.addEventListener('click', () => {
+      const ids = getSelectedIds();
+      if (ids.length) {
+        deleteItems(ids);
+      }
+    });
+  }
+
+  if (libraryUi.detailBack) {
+    libraryUi.detailBack.addEventListener('click', closeDetail);
+  }
+
+  if (libraryUi.settingsBackup) {
+    libraryUi.settingsBackup.addEventListener('click', exportLibraryBackup);
+  }
+  if (libraryUi.settingsClear) {
+    libraryUi.settingsClear.addEventListener('click', clearLibrary);
+  }
+
+  if (libraryUi.promptCancel) {
+    libraryUi.promptCancel.addEventListener('click', closePrompt);
+  }
+  if (libraryUi.promptConfirm) {
+    libraryUi.promptConfirm.addEventListener('click', confirmPrompt);
+  }
+  if (libraryUi.promptInput) {
+    libraryUi.promptInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        confirmPrompt();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closePrompt();
+      }
+    });
+  }
+  if (libraryUi.prompt) {
+    libraryUi.prompt.addEventListener('click', (event) => {
+      if (event.target === libraryUi.prompt) {
+        closePrompt();
+      }
+    });
+  }
+
+
+  switchTab("transcript");
+  refreshLibraryAfterSave();
 
   syncToActiveTab();
 });

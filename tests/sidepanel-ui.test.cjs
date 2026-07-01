@@ -178,7 +178,8 @@ test("side panel shows a one-time post-download support nudge safely", () => {
   );
   assert.match(supportNudgeMarkup, /aria-label="Suggest an idea or support ScribeDock on Ko-fi"/);
   assert.match(supportNudgeMarkup, /id="btn-support-nudge-dismiss"[\s\S]*>Not now<\/button>/);
-  assert.doesNotMatch(sidePanelHtml, /role="dialog"/);
+  // The support nudge itself must stay a polite status region, not a modal dialog.
+  assert.doesNotMatch(supportNudgeMarkup, /role="dialog"/);
 
   assert.match(sidePanelScript, /const SUPPORT_NUDGE_DOWNLOAD_THRESHOLD = 2;/);
   assert.match(sidePanelScript, /const SUPPORT_NUDGE_STORAGE_KEY = 'scribedockSupportNudge';/);

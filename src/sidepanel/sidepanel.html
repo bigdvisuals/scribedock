@@ -8,7 +8,33 @@
 </head>
 <body>
   <div class="panel-container">
-    <section class="app-shell">
+    <nav class="tab-nav" id="tab-nav" aria-label="ScribeDock views">
+      <button
+        id="tab-transcript"
+        class="tab-nav-btn is-active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="view-transcript"
+      >Transcript</button>
+      <button
+        id="tab-library"
+        class="tab-nav-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="view-library"
+      >Library<span class="tab-nav-count" id="tab-library-count" hidden>0</span></button>
+      <button
+        id="tab-settings"
+        class="tab-nav-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="view-settings"
+      >Settings</button>
+    </nav>
+    <section class="app-shell" id="view-transcript" role="tabpanel" aria-labelledby="tab-transcript">
       <div class="shell-main">
         <header class="video-header" id="video-header" hidden>
           <div class="header-top">
@@ -39,14 +65,19 @@
               <div id="language-menu" class="language-menu" role="listbox" aria-label="Transcript language" hidden></div>
             </div>
             <span id="language-pill" class="language-pill" hidden></span>
+            <div class="library-status-wrap" id="library-status-wrap" hidden>
+              <button
+                id="library-status-pill"
+                class="library-status-pill"
+                type="button"
+                aria-expanded="false"
+                aria-controls="library-status-popover"
+                aria-disabled="true"
+              >Not in Library</button>
+            </div>
           </div>
           <div id="language-note" class="language-note" hidden></div>
         </header>
-
-        <div class="library-status-card" id="library-status-card" hidden>
-          <span class="library-status-badge" id="library-status-badge"></span>
-          <p class="library-status-text" id="library-status-text"></p>
-        </div>
 
         <div class="toolbar" id="toolbar" hidden>
           <label class="search-container">
@@ -325,7 +356,129 @@
         </div>
       </footer>
     </section>
+    <div
+      id="library-status-popover"
+      class="library-status-popover"
+      hidden
+    >
+      <strong id="library-status-popover-title">In Library</strong>
+      <span id="library-status-popover-meta"></span>
+      <button id="library-status-remove" class="library-status-remove" type="button">Remove</button>
+    </div>
+
+    <section class="library-view" id="view-library" role="tabpanel" aria-labelledby="tab-library" hidden>
+      <header class="library-header">
+        <h1 class="library-heading">Your Transcript Library</h1>
+        <p class="library-subheading">Find, organize, and re-export transcripts you&rsquo;ve saved from YouTube videos, Shorts, playlists, and channels.</p>
+      </header>
+
+      <div class="library-controls">
+        <label class="library-search">
+          <span class="visually-hidden">Search saved transcripts</span>
+          <input
+            type="search"
+            id="library-search-input"
+            aria-label="Search saved transcripts"
+            placeholder="Search saved transcripts..."
+          >
+        </label>
+
+        <div class="library-filters" id="library-filters" role="tablist" aria-label="Filter saved transcripts">
+          <button class="library-filter is-active" type="button" role="tab" aria-selected="true" data-library-filter="all">All</button>
+          <button class="library-filter" type="button" role="tab" aria-selected="false" data-library-filter="videos">Videos</button>
+          <button class="library-filter" type="button" role="tab" aria-selected="false" data-library-filter="shorts">Shorts</button>
+          <button class="library-filter" type="button" role="tab" aria-selected="false" data-library-filter="playlists">Playlists</button>
+          <button class="library-filter" type="button" role="tab" aria-selected="false" data-library-filter="channels">Channels</button>
+          <button class="library-filter" type="button" role="tab" aria-selected="false" data-library-filter="favorites">Favorites</button>
+        </div>
+
+        <div class="library-sort-row">
+          <label class="library-sort">
+            <span class="library-sort-label">Sort</span>
+            <select id="library-sort-select" aria-label="Sort saved transcripts">
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="a-z">A&ndash;Z</option>
+              <option value="channel">Channel</option>
+              <option value="most-saved">Most Saved</option>
+            </select>
+          </label>
+          <button id="library-select-toggle" class="library-select-toggle" type="button" aria-pressed="false">Select</button>
+        </div>
+      </div>
+
+      <div class="library-bulkbar" id="library-bulkbar" hidden>
+        <span class="library-bulkbar-count" id="library-bulk-count">0 selected</span>
+        <div class="library-bulkbar-actions">
+          <button id="library-bulk-export" class="library-bulk-btn" type="button">Export Selected</button>
+          <button id="library-bulk-tag" class="library-bulk-btn" type="button">Add Tag</button>
+          <button id="library-bulk-collection" class="library-bulk-btn" type="button">Move to Collection</button>
+          <button id="library-bulk-delete" class="library-bulk-btn is-danger" type="button">Delete Selected</button>
+        </div>
+      </div>
+
+      <div class="library-body" id="library-body">
+        <div class="library-empty" id="library-empty" hidden>
+          <div class="library-empty-icon" aria-hidden="true">&#9673;</div>
+          <div class="library-empty-title">Your Library is empty</div>
+          <div class="library-empty-text" id="library-empty-text">
+            Save a transcript from any YouTube video, Short, playlist, or channel to start building your Library.
+          </div>
+        </div>
+
+        <div class="library-grid" id="library-grid" role="list" aria-label="Saved transcripts"></div>
+      </div>
+
+      <p class="library-privacy">
+        Your Library is stored locally in your browser. ScribeDock only remembers transcripts you save through the extension.
+      </p>
+    </section>
+
+    <section class="library-detail" id="view-library-detail" role="dialog" aria-modal="true" aria-labelledby="library-detail-title" hidden>
+      <header class="library-detail-header">
+        <button id="library-detail-back" class="library-detail-back" type="button" aria-label="Back to Library">&larr; Back</button>
+      </header>
+      <div class="library-detail-body" id="library-detail-body"></div>
+    </section>
+
+    <section class="library-settings" id="view-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <header class="library-header">
+        <h1 class="library-heading">Settings</h1>
+        <p class="library-subheading">ScribeDock keeps everything on your device.</p>
+      </header>
+
+      <div class="settings-card">
+        <h2 class="settings-card-title">Privacy</h2>
+        <p class="settings-card-text">
+          Your Library is stored locally in your browser. No account required. No cloud sync. No subscription.
+          ScribeDock only remembers transcripts you save through the extension.
+        </p>
+      </div>
+
+      <div class="settings-card">
+        <h2 class="settings-card-title">Library data</h2>
+        <p class="settings-card-text" id="settings-library-summary">Loading your Library&hellip;</p>
+        <div class="settings-actions">
+          <button id="settings-export-backup" class="action-btn" type="button">Export Library backup</button>
+          <button id="settings-clear-library" class="action-btn is-danger" type="button">Clear Library</button>
+        </div>
+      </div>
+    </section>
   </div>
+
+  <div class="library-prompt" id="library-prompt" hidden>
+    <div class="library-prompt-card" role="dialog" aria-modal="true" aria-labelledby="library-prompt-title">
+      <strong id="library-prompt-title" class="library-prompt-title">Add tag</strong>
+      <input id="library-prompt-input" class="library-prompt-input" type="text" aria-label="Value">
+      <div class="library-prompt-options" id="library-prompt-options" hidden></div>
+      <div class="library-prompt-actions">
+        <button id="library-prompt-cancel" class="library-prompt-btn" type="button">Cancel</button>
+        <button id="library-prompt-confirm" class="library-prompt-btn is-primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="library-toast" id="library-toast" role="status" aria-live="polite" hidden></div>
 
   <script src="../utils/youtube.js"></script>
   <script src="../utils/page-support.js"></script>
@@ -335,6 +488,8 @@
   <script src="../utils/libraryStore.js"></script>
   <script src="../utils/libraryIdentity.js"></script>
   <script src="../utils/libraryStatus.js"></script>
+  <script src="../utils/librarySearch.js"></script>
+  <script src="../utils/libraryCollections.js"></script>
   <script src="../vendor/jszip.min.js"></script>
   <script src="sidepanel.js"></script>
 </body>

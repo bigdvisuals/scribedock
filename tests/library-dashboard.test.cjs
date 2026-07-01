@@ -1,0 +1,121 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const sidePanelScript = fs.readFileSync(
+  path.join(__dirname, "..", "src", "sidepanel", "sidepanel.js"),
+  "utf8",
+);
+const sidePanelHtml = fs.readFileSync(
+  path.join(__dirname, "..", "src", "sidepanel", "sidepanel.html"),
+  "utf8",
+);
+const sidePanelCss = fs.readFileSync(
+  path.join(__dirname, "..", "src", "sidepanel", "sidepanel.css"),
+  "utf8",
+);
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"),
+);
+
+test("side panel loads the search + collections library modules", () => {
+  assert.match(sidePanelHtml, /<script src="\.\.\/utils\/librarySearch\.js"><\/script>/);
+  assert.match(sidePanelHtml, /<script src="\.\.\/utils\/libraryCollections\.js"><\/script>/);
+});
+
+test("top tab navigation exposes Transcript, Library, and Settings", () => {
+  assert.match(sidePanelHtml, /id="tab-transcript"[\s\S]*>Transcript</);
+  assert.match(sidePanelHtml, /id="tab-library"[\s\S]*>Library/);
+  assert.match(sidePanelHtml, /id="tab-settings"[\s\S]*>Settings</);
+  assert.match(sidePanelHtml, /id="view-transcript"/);
+  assert.match(sidePanelHtml, /id="view-library"/);
+  assert.match(sidePanelHtml, /id="view-settings"/);
+  assert.match(sidePanelScript, /function switchTab\(/);
+  assert.match(sidePanelCss, /\.tab-nav \{/);
+});
+
+test("library dashboard has search, filters, and sort controls", () => {
+  assert.match(sidePanelHtml, /id="library-search-input"/);
+  assert.match(sidePanelHtml, /data-library-filter="all"/);
+  assert.match(sidePanelHtml, /data-library-filter="videos"/);
+  assert.match(sidePanelHtml, /data-library-filter="shorts"/);
+  assert.match(sidePanelHtml, /data-library-filter="playlists"/);
+  assert.match(sidePanelHtml, /data-library-filter="channels"/);
+  assert.match(sidePanelHtml, /data-library-filter="favorites"/);
+  assert.match(sidePanelHtml, /id="library-sort-select"/);
+  assert.match(sidePanelScript, /function renderLibraryGrid\(/);
+  assert.match(sidePanelScript, /queryLibraryItems/);
+});
+
+test("library dashboard renders cards with open, copy, export, and details", () => {
+  assert.match(sidePanelScript, /function renderLibraryCard\(/);
+  assert.match(sidePanelScript, /library-card/);
+  assert.match(sidePanelScript, /function openItemUrl\(/);
+  assert.match(sidePanelScript, /function copyItemTranscript\(/);
+  assert.match(sidePanelScript, /function exportItemTranscript\(/);
+  assert.match(sidePanelScript, /function openDetail\(/);
+  assert.match(sidePanelCss, /\.library-card \{/);
+});
+
+test("library dashboard has an empty state", () => {
+  assert.match(sidePanelHtml, /id="library-empty"/);
+  assert.match(sidePanelHtml, /Your Library is empty/);
+  assert.match(sidePanelCss, /\.library-empty \{/);
+});
+
+test("library exposes organization: favorites, tags, and collections", () => {
+  assert.match(sidePanelScript, /function toggleFavorite\(/);
+  assert.match(sidePanelScript, /function applyTagToItems\(/);
+  assert.match(sidePanelScript, /function removeTagFromItem\(/);
+  assert.match(sidePanelScript, /function toggleItemCollection\(/);
+  assert.match(sidePanelScript, /function createCollectionAndAssign\(/);
+});
+
+test("library exposes bulk actions (export, tag, collection, delete)", () => {
+  assert.match(sidePanelHtml, /id="library-bulk-export"/);
+  assert.match(sidePanelHtml, /id="library-bulk-tag"/);
+  assert.match(sidePanelHtml, /id="library-bulk-collection"/);
+  assert.match(sidePanelHtml, /id="library-bulk-delete"/);
+  assert.match(sidePanelScript, /function bulkExportSelected\(/);
+  assert.match(sidePanelScript, /function deleteItems\(/);
+  assert.match(sidePanelScript, /function setSelectMode\(/);
+});
+
+test("settings view carries the local-privacy copy", () => {
+  assert.match(sidePanelHtml, /id="view-settings"/);
+  assert.match(
+    sidePanelHtml,
+    /Your Library is stored locally in your browser\./,
+  );
+  assert.match(
+    sidePanelHtml,
+    /ScribeDock only remembers transcripts you save through the extension\./,
+  );
+  assert.match(sidePanelHtml, /No account required\./);
+});
+
+test("library backup + clear actions exist and are local-only", () => {
+  assert.match(sidePanelHtml, /id="settings-export-backup"/);
+  assert.match(sidePanelHtml, /id="settings-clear-library"/);
+  assert.match(sidePanelScript, /function exportLibraryBackup\(/);
+  assert.match(sidePanelScript, /function clearLibrary\(/);
+});
+
+test("dashboard never claims videos are downloaded", () => {
+  assert.doesNotMatch(sidePanelHtml, /video downloaded/i);
+  assert.doesNotMatch(sidePanelScript, /video downloaded/i);
+});
+
+test("the dashboard adds no new Chrome permissions", () => {
+  const allowedPermissions = ["downloads", "sidePanel", "scripting", "storage", "tabs"];
+
+  manifest.permissions.forEach((permission) => {
+    assert.ok(
+      allowedPermissions.includes(permission),
+      `Unexpected permission added: ${permission}`,
+    );
+  });
+
+  assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
+});
