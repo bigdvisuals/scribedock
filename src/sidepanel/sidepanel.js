@@ -108,11 +108,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btnDownloadPlaylistNew: document.getElementById('btn-download-playlist-new'),
     playlistLibraryStatus: document.getElementById('playlist-library-status'),
     libraryStatusWrap: document.getElementById('library-status-wrap'),
-    libraryStatusPill: document.getElementById('library-status-pill'),
-    libraryStatusPopover: document.getElementById('library-status-popover'),
-    libraryStatusPopoverTitle: document.getElementById('library-status-popover-title'),
-    libraryStatusPopoverMeta: document.getElementById('library-status-popover-meta'),
-    libraryStatusRemove: document.getElementById('library-status-remove')
+    libraryStatusPill: document.getElementById('library-status-pill')
   };
 
   let currentTabId = null;
@@ -135,7 +131,6 @@ document.addEventListener('DOMContentLoaded', () => {
   let openBulkFormatMenuMode = '';
   let focusedLanguageOptionIndex = -1;
   let supportNudgeReady = Promise.resolve();
-  let isLibraryStatusPopoverOpen = false;
   let currentLibraryStatusItemId = '';
   let libraryStore = null;
   let libraryReady = Promise.resolve();
@@ -348,120 +343,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function buildLibraryStatusMeta(statusResult) {
-    const safeResult = statusResult || {};
-    const savedDate = formatSavedDate(safeResult.lastSavedAt || safeResult.firstSavedAt);
-    const formats = Array.isArray(safeResult.formatsAvailable)
-      ? safeResult.formatsAvailable
-          .map((format) => String(format).toUpperCase())
-          .join(', ')
-      : '';
-    const parts = [];
-
-    if (savedDate) {
-      parts.push(`Saved ${savedDate}`);
-    }
-
-    if (formats) {
-      parts.push(formats);
-    }
-
-    if (safeResult.languageLabel) {
-      parts.push(safeResult.languageLabel);
-    }
-
-    return parts.join(' · ');
-  }
-
-  function closeLibraryStatusPopover(options) {
-    const safeOptions = options || {};
-
-    if (!elements.libraryStatusPopover || !elements.libraryStatusPill) {
-      return;
-    }
-
-    elements.libraryStatusPopover.hidden = true;
-    elements.libraryStatusPill.setAttribute('aria-expanded', 'false');
-    isLibraryStatusPopoverOpen = false;
-    clearLibraryStatusPopoverPosition();
-
-    if (safeOptions.restoreFocus) {
-      elements.libraryStatusPill.focus();
-    }
-  }
-
-  function clearLibraryStatusPopoverPosition() {
-    if (!elements.libraryStatusPopover) {
-      return;
-    }
-
-    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-top');
-    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-left');
-    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-width');
-    elements.libraryStatusPopover.style.removeProperty('--library-status-popover-max-height');
-  }
-
-  function positionLibraryStatusPopover() {
-    if (
-      !isLibraryStatusPopoverOpen ||
-      !elements.libraryStatusPill ||
-      !elements.libraryStatusPopover
-    ) {
-      return;
-    }
-
-    const triggerRect = elements.libraryStatusPill.getBoundingClientRect();
-    const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 320;
-    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 480;
-    const edgePadding = viewportWidth <= 360 ? 10 : 12;
-    const preferredWidth = Math.min(236, Math.max(204, viewportWidth - (edgePadding * 2)));
-    const maxLeft = Math.max(edgePadding, viewportWidth - preferredWidth - edgePadding);
-    const left = Math.min(Math.max(edgePadding, triggerRect.right - preferredWidth), maxLeft);
-    const belowTop = triggerRect.bottom + 8;
-    const measuredHeight = elements.libraryStatusPopover.offsetHeight || 132;
-    const availableBelow = viewportHeight - belowTop - edgePadding;
-    const canFitBelow = availableBelow >= Math.min(measuredHeight, 132);
-    const top = canFitBelow
-      ? belowTop
-      : Math.max(edgePadding, triggerRect.top - measuredHeight - 8);
-    const maxHeight = Math.max(96, viewportHeight - top - edgePadding);
-
-    elements.libraryStatusPopover.style.setProperty('--library-status-popover-top', `${top}px`);
-    elements.libraryStatusPopover.style.setProperty('--library-status-popover-left', `${left}px`);
-    elements.libraryStatusPopover.style.setProperty('--library-status-popover-width', `${preferredWidth}px`);
-    elements.libraryStatusPopover.style.setProperty('--library-status-popover-max-height', `${maxHeight}px`);
-  }
-
-  function openLibraryStatusPopover() {
-    if (
-      !elements.libraryStatusPopover ||
-      !elements.libraryStatusPill ||
-      !elements.libraryStatusPill.classList.contains('is-saved')
-    ) {
-      return;
-    }
-
-    if (isLanguageMenuOpen) {
-      closeLanguageMenu();
-    }
-
-    elements.libraryStatusPopover.hidden = false;
-    elements.libraryStatusPill.setAttribute('aria-expanded', 'true');
-    isLibraryStatusPopoverOpen = true;
-    positionLibraryStatusPopover();
-  }
-
-  function toggleLibraryStatusPopover() {
-    if (isLibraryStatusPopoverOpen) {
-      closeLibraryStatusPopover({ restoreFocus: true });
-      return;
-    }
-
-    openLibraryStatusPopover();
-  }
-
   function hideLibraryStatusPill() {
-    closeLibraryStatusPopover();
     currentLibraryStatusItemId = '';
 
     if (elements.libraryStatusWrap) {
@@ -469,6 +351,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // Renders the header pill. When the transcript is saved, the pill is a
+  // clickable shortcut that jumps to the exact saved card in the Library tab.
   function applyLibraryStatusPill(statusResult, itemId) {
     if (!elements.libraryStatusWrap || !elements.libraryStatusPill) {
       return;
@@ -476,60 +360,45 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const safeResult = statusResult || { state: 'not-saved' };
     const isSaved = safeResult.state === 'already-in-library';
-    const meta = buildLibraryStatusMeta(safeResult);
 
-    closeLibraryStatusPopover();
     currentLibraryStatusItemId = isSaved ? itemId || '' : '';
     elements.libraryStatusWrap.hidden = false;
     elements.libraryStatusPill.classList.toggle('is-saved', isSaved);
     elements.libraryStatusPill.classList.toggle('is-unsaved', !isSaved);
     elements.libraryStatusPill.textContent = isSaved ? 'In Library' : 'Not in Library';
     elements.libraryStatusPill.title = isSaved
-      ? meta || 'Transcript saved in your Library.'
+      ? 'View saved transcript in Library'
       : 'Transcript not saved in Library.';
+    elements.libraryStatusPill.setAttribute(
+      'aria-label',
+      isSaved ? 'View saved transcript in Library' : 'Transcript not saved in Library'
+    );
     elements.libraryStatusPill.setAttribute('aria-disabled', isSaved ? 'false' : 'true');
     elements.libraryStatusPill.tabIndex = isSaved ? 0 : -1;
-
-    if (elements.libraryStatusPopoverTitle) {
-      elements.libraryStatusPopoverTitle.textContent = 'In Library';
-    }
-
-    if (elements.libraryStatusPopoverMeta) {
-      elements.libraryStatusPopoverMeta.textContent =
-        meta || 'Transcript saved in your Library.';
-    }
-
-    if (elements.libraryStatusRemove) {
-      elements.libraryStatusRemove.disabled = !isSaved;
-      elements.libraryStatusRemove.textContent = 'Remove';
-    }
   }
 
-  function removeCurrentLibraryItemFromPill() {
+  // Jumps from the transcript header pill to the saved card in the Library.
+  // If the item was removed since the pill rendered, it falls back to
+  // "Not in Library" and does not navigate.
+  function openSavedLibraryItemFromPill() {
     const store = getLibraryStore();
     const itemId = currentLibraryStatusItemId;
 
-    if (!store || !itemId || !elements.libraryStatusRemove) {
-      return Promise.resolve();
+    if (!store || !itemId) {
+      return;
     }
 
-    const originalText = elements.libraryStatusRemove.textContent;
-    elements.libraryStatusRemove.disabled = true;
-    elements.libraryStatusRemove.textContent = 'Removing...';
+    store
+      .getItem(itemId)
+      .then((savedItem) => {
+        if (!savedItem) {
+          applyLibraryStatusPill({ state: 'not-saved' }, '');
+          return;
+        }
 
-    libraryReady = libraryReady
-      .catch(() => {})
-      .then(() => store.deleteItem(itemId))
-      .then(() => {
-        closeLibraryStatusPopover({ restoreFocus: true });
-        applyLibraryStatusPill({ state: 'not-saved' }, '');
+        showLibraryItem(itemId);
       })
-      .catch(() => {
-        elements.libraryStatusRemove.disabled = false;
-        elements.libraryStatusRemove.textContent = originalText;
-      });
-
-    return libraryReady;
+      .catch(() => {});
   }
 
   function renderLibraryStatusPill() {
@@ -2710,7 +2579,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       event.stopPropagation();
-      toggleLibraryStatusPopover();
+      openSavedLibraryItemFromPill();
     });
 
     elements.libraryStatusPill.addEventListener('keydown', (event) => {
@@ -2720,38 +2589,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        toggleLibraryStatusPopover();
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        closeLibraryStatusPopover({ restoreFocus: true });
+        openSavedLibraryItemFromPill();
       }
     });
   }
 
-  if (elements.libraryStatusRemove) {
-    elements.libraryStatusRemove.addEventListener('click', (event) => {
-      event.stopPropagation();
-      removeCurrentLibraryItemFromPill();
-    });
-  }
-
-  document.addEventListener('click', (event) => {
-    const clickedLibraryStatus =
-      elements.libraryStatusWrap && elements.libraryStatusWrap.contains(event.target);
-    const clickedLibraryPopover =
-      elements.libraryStatusPopover && elements.libraryStatusPopover.contains(event.target);
-
-    if (
-      isLibraryStatusPopoverOpen &&
-      !clickedLibraryStatus &&
-      !clickedLibraryPopover
-    ) {
-      closeLibraryStatusPopover();
-    }
-  });
-
   window.addEventListener('resize', positionLanguageMenu);
-  window.addEventListener('resize', positionLibraryStatusPopover);
 
   elements.transcriptContainer.addEventListener('scroll', () => {
     if (sidePanelState.status !== 'loaded' || isProgrammaticScroll) return;
@@ -2765,11 +2608,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isLibraryStatusPopoverOpen) {
-      closeLibraryStatusPopover({ restoreFocus: true });
-      return;
-    }
-
     if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
       e.preventDefault();
       elements.searchInput.focus();
@@ -3727,6 +3565,85 @@ document.addEventListener('DOMContentLoaded', () => {
       loadLibraryItems();
       renderLibraryMaintenanceSummary();
     }
+  }
+
+  // Navigates to the Library tab and reveals a specific saved card. Clears any
+  // active search/filter that would hide it, scrolls it into view, and applies a
+  // brief highlight. Used by the transcript header "In Library" shortcut pill.
+  function showLibraryItem(itemId) {
+    if (!itemId) {
+      return;
+    }
+
+    switchTab('library');
+
+    // Clear search/filter so the target is never filtered out of the grid.
+    if (libraryState.query) {
+      libraryState.query = '';
+      if (libraryUi.searchInput) {
+        libraryUi.searchInput.value = '';
+      }
+    }
+
+    if (libraryState.filter !== 'all') {
+      libraryState.filter = 'all';
+
+      if (libraryUi.filters) {
+        Array.prototype.forEach.call(
+          libraryUi.filters.querySelectorAll('[data-library-filter]'),
+          (el) => {
+            const isAll = el.getAttribute('data-library-filter') === 'all';
+            el.classList.toggle('is-active', isAll);
+            el.setAttribute('aria-selected', isAll ? 'true' : 'false');
+          }
+        );
+      }
+    }
+
+    // The grid may still be loading (switchTab kicks off an async reload), so
+    // reveal the card once items are on screen.
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => {
+        renderLibraryGrid();
+        highlightLibraryCard(itemId);
+      })
+      .catch(() => {});
+  }
+
+  let libraryHighlightTimer = null;
+
+  function highlightLibraryCard(itemId) {
+    if (!libraryUi.grid) {
+      return;
+    }
+
+    const card = libraryUi.grid.querySelector(
+      '[data-item-id="' + (window.CSS && CSS.escape ? CSS.escape(itemId) : itemId) + '"]'
+    );
+
+    if (!card) {
+      return;
+    }
+
+    if (typeof card.scrollIntoView === 'function') {
+      card.scrollIntoView({ block: 'center' });
+    }
+
+    if (libraryHighlightTimer) {
+      clearTimeout(libraryHighlightTimer);
+    }
+
+    // Restart the glow if it is already highlighted.
+    card.classList.remove('is-library-target');
+    // Force reflow so re-adding the class replays the transition.
+    void card.offsetWidth;
+    card.classList.add('is-library-target');
+
+    libraryHighlightTimer = setTimeout(() => {
+      card.classList.remove('is-library-target');
+      libraryHighlightTimer = null;
+    }, 2500);
   }
 
   function formatLibraryDate(isoValue) {

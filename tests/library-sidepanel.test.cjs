@@ -83,28 +83,65 @@ test("library saves include thumbnail and avatar metadata when available", () =>
 test("side panel renders a compact library status pill in the header", () => {
   const languageRowIndex = sidePanelHtml.indexOf('<div class="language-row">');
   const libraryPillIndex = sidePanelHtml.indexOf('id="library-status-wrap"');
-  const popoverIndex = sidePanelHtml.indexOf('id="library-status-popover"');
   const headerEndIndex = sidePanelHtml.indexOf("</header>");
-  const appShellEndIndex = sidePanelHtml.indexOf("</section>");
-  const toolbarIndex = sidePanelHtml.indexOf('id="toolbar"');
-  const betweenHeaderAndToolbar = sidePanelHtml.slice(headerEndIndex, toolbarIndex);
 
   assert.ok(languageRowIndex >= 0, "language row exists");
   assert.ok(libraryPillIndex > languageRowIndex, "library status is inside the header language row");
   assert.ok(libraryPillIndex < headerEndIndex, "library status stays inside the video header");
-  assert.ok(popoverIndex > appShellEndIndex, "popover is portaled outside the clipped app shell");
-  assert.doesNotMatch(betweenHeaderAndToolbar, /library-status/);
   assert.match(sidePanelHtml, /id="library-status-pill"/);
   assert.match(sidePanelCss, /\.library-status-pill \{/);
-  assert.match(sidePanelCss, /\.library-status-popover \{/);
   assert.match(sidePanelScript, /function renderLibraryStatusPill\(\)/);
   assert.doesNotMatch(sidePanelHtml, /id="library-status-card"/);
   assert.doesNotMatch(sidePanelCss, /\.library-status-card/);
 });
 
+test("the In Library pill is a Library shortcut, not a popover", () => {
+  // The old saved-item popover and its Remove action are gone.
+  assert.doesNotMatch(sidePanelHtml, /id="library-status-popover"/);
+  assert.doesNotMatch(sidePanelHtml, /id="library-status-remove"/);
+  assert.doesNotMatch(sidePanelCss, /\.library-status-popover/);
+  assert.doesNotMatch(sidePanelScript, /function toggleLibraryStatusPopover\(/);
+  assert.doesNotMatch(sidePanelScript, /function removeCurrentLibraryItemFromPill\(/);
+
+  // Clicking the pill navigates to the exact saved item in the Library.
+  assert.match(sidePanelScript, /function openSavedLibraryItemFromPill\(/);
+  assert.match(sidePanelScript, /function showLibraryItem\(itemId\)/);
+  assert.match(sidePanelScript, /openSavedLibraryItemFromPill\(\)/);
+
+  // The pill uses the accessible shortcut label.
+  assert.match(sidePanelScript, /View saved transcript in Library/);
+});
+
+test("showLibraryItem clears search/filter and finds the exact card", () => {
+  const start = sidePanelScript.indexOf("function showLibraryItem(itemId)");
+  const end = sidePanelScript.indexOf("function highlightLibraryCard(");
+  const showBody = sidePanelScript.slice(start, end);
+
+  assert.ok(start >= 0, "showLibraryItem exists");
+  assert.match(showBody, /switchTab\('library'\)/);
+  assert.match(showBody, /libraryState\.query = ''/);
+  assert.match(showBody, /libraryState\.filter = 'all'/);
+  assert.match(showBody, /highlightLibraryCard\(itemId\)/);
+
+  // The highlight helper locates the exact card by item id and glows it.
+  assert.match(sidePanelScript, /data-item-id="/);
+  assert.match(sidePanelScript, /is-library-target/);
+  assert.match(sidePanelCss, /\.library-card\.is-library-target \{/);
+});
+
+test("the In Library pill stays non-clickable when not saved", () => {
+  // Not-saved pills are aria-disabled and removed from the tab order; the click
+  // and keydown handlers bail out on aria-disabled.
+  assert.match(sidePanelScript, /setAttribute\('aria-disabled', isSaved \? 'false' : 'true'\)/);
+  assert.match(sidePanelScript, /tabIndex = isSaved \? 0 : -1/);
+  assert.match(
+    sidePanelScript,
+    /getAttribute\('aria-disabled'\) === 'true'\)\s*\{\s*return;/,
+  );
+});
+
 test("library copy uses compact transcript status wording", () => {
   assert.match(sidePanelHtml, /Not in Library/);
-  assert.match(sidePanelHtml, /In Library/);
   assert.match(sidePanelScript, /'In Library'/);
   assert.match(sidePanelScript, /'Not in Library'/);
   assert.doesNotMatch(sidePanelScript, /Download this transcript to add it to your Library/);
@@ -113,30 +150,6 @@ test("library copy uses compact transcript status wording", () => {
 test("library copy never claims videos are downloaded", () => {
   assert.doesNotMatch(sidePanelScript, /video downloaded/i);
   assert.doesNotMatch(sidePanelHtml, /video downloaded/i);
-});
-
-test("saved library pill exposes a popover and remove action", () => {
-  assert.match(sidePanelHtml, /id="library-status-popover"/);
-  assert.match(sidePanelHtml, /id="library-status-remove"/);
-  assert.match(sidePanelScript, /function toggleLibraryStatusPopover\(\)/);
-  assert.match(sidePanelScript, /function positionLibraryStatusPopover\(\)/);
-  assert.match(sidePanelScript, /function removeCurrentLibraryItemFromPill\(\)/);
-  assert.match(sidePanelScript, /store\.deleteItem\(itemId\)/);
-  assert.match(sidePanelScript, /aria-expanded/);
-});
-
-test("saved library popover uses fixed ScribeDock styling", () => {
-  assert.match(
-    sidePanelCss,
-    /\.library-status-popover\s*\{[\s\S]*position:\s*fixed;[\s\S]*top:\s*var\(--library-status-popover-top/,
-  );
-  assert.match(sidePanelCss, /border:\s*1px solid rgba\(112, 230, 189, 0\.28\);/);
-  assert.match(sidePanelCss, /background:[\s\S]*rgba\(20, 32, 27, 0\.98\);/);
-  assert.match(sidePanelCss, /backdrop-filter:\s*blur\(10px\) saturate\(125%\);/);
-  assert.doesNotMatch(sidePanelHtml, /scribedock-liquid-glass/);
-  assert.doesNotMatch(sidePanelCss, /filter:\s*url/);
-  assert.match(sidePanelScript, /clearLibraryStatusPopoverPosition/);
-  assert.match(sidePanelScript, /positionLibraryStatusPopover\(\);/);
 });
 
 test("the library feature adds no new Chrome permissions", () => {

@@ -573,8 +573,7 @@ body::before {
   align-items: center;
 }
 
-.library-status-wrap[hidden],
-.library-status-popover[hidden] {
+.library-status-wrap[hidden] {
   display: none;
 }
 
@@ -605,65 +604,10 @@ body::before {
 }
 
 .library-status-pill.is-saved:hover,
-.library-status-pill.is-saved[aria-expanded="true"] {
+.library-status-pill.is-saved:focus-visible {
   border-color: var(--border-selected);
   background: rgba(112, 230, 189, 0.16);
   color: var(--accent-strong);
-}
-
-.library-status-popover {
-  position: fixed;
-  z-index: 95;
-  top: var(--library-status-popover-top, 0);
-  left: var(--library-status-popover-left, 16px);
-  display: grid;
-  width: var(--library-status-popover-width, min(230px, calc(100vw - 32px)));
-  max-height: var(--library-status-popover-max-height, calc(100vh - 24px));
-  gap: 8px;
-  overflow: hidden;
-  padding: 11px;
-  border: 1px solid rgba(112, 230, 189, 0.28);
-  border-radius: 12px;
-  background:
-    radial-gradient(circle at 18% 0%, rgba(112, 230, 189, 0.12), transparent 42%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(112, 230, 189, 0.035)),
-    rgba(20, 32, 27, 0.98);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 10px 20px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(10px) saturate(125%);
-}
-
-.library-status-popover strong {
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.2;
-}
-
-.library-status-popover span {
-  color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-
-.library-status-remove {
-  justify-self: start;
-  min-height: 24px;
-  padding: 4px 8px;
-  border: 1px solid var(--danger-border);
-  border-radius: 8px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.library-status-remove:hover {
-  border-color: rgba(226, 109, 109, 0.36);
-  background: rgba(226, 109, 109, 0.15);
 }
 
 .toolbar {
@@ -2206,6 +2150,20 @@ body::before {
   border-radius: 9px;
   background: var(--accent-bg);
   box-shadow: none;
+}
+
+/* Brief glow when the transcript "In Library" pill jumps to this card. */
+.library-card.is-library-target {
+  border-color: var(--border-selected);
+  background: var(--accent-bg);
+  box-shadow: 0 0 0 1px var(--border-selected), 0 0 16px rgba(112, 230, 189, 0.28);
+  transition: box-shadow 400ms ease, background-color 400ms ease, border-color 400ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-card.is-library-target {
+    transition: none;
+  }
 }
 
 .library-card-select {
