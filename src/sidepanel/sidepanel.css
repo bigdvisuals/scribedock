@@ -2180,6 +2180,17 @@ body::before {
   overflow: hidden;
 }
 
+/* Channels use a standalone circular avatar, not the rectangular video
+   thumbnail box. The media slot becomes a bare round container so only the
+   circular avatar (or fallback) shows. */
+.library-card-media.is-avatar {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
 .library-card-thumb {
   display: block;
   width: 100%;
@@ -2191,8 +2202,8 @@ body::before {
 }
 
 .library-card-thumb.is-avatar {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
 }
@@ -2210,8 +2221,9 @@ body::before {
 }
 
 .library-card-media.is-avatar .library-card-thumb-fallback {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-subtle);
   border-radius: 999px;
 }
 
@@ -2374,6 +2386,15 @@ body::before {
   overflow: hidden;
 }
 
+/* Channel detail also shows a bare circular avatar, not the video box. */
+.library-detail-media.is-avatar {
+  width: 46px;
+  height: 46px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
 .library-detail-media .library-card-thumb {
   display: block;
   width: 100%;
@@ -2385,8 +2406,8 @@ body::before {
 
 .library-detail-media .library-card-thumb.is-avatar,
 .library-detail-media.is-avatar .library-card-thumb-fallback {
-  width: 40px;
-  height: 40px;
+  width: 46px;
+  height: 46px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
 }

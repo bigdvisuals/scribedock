@@ -302,6 +302,25 @@ test("paused/stopped scans still offer a clear download-ready action", () => {
   );
 });
 
+test("channel rows use a bare circular avatar, not the video thumbnail box", () => {
+  // Channel media is flagged is-avatar in the renderer.
+  assert.match(sidePanelScript, /isChannel \? ' is-avatar' : ''/);
+
+  // The is-avatar media container drops the rectangular box (border/background)
+  // and becomes a round container.
+  const start = sidePanelCss.indexOf(".library-card-media.is-avatar {");
+  const end = sidePanelCss.indexOf("}", start);
+  const rule = sidePanelCss.slice(start, end);
+
+  assert.ok(start >= 0, "channel avatar media rule exists");
+  assert.match(rule, /border:\s*0/);
+  assert.match(rule, /border-radius:\s*999px/);
+  assert.match(rule, /background:\s*transparent/);
+
+  // Video rows still use the rectangular thumbnail box.
+  assert.match(sidePanelCss, /\.library-card-media \{[\s\S]*?border:\s*1px solid var\(--border-subtle\)/);
+});
+
 test("the dashboard adds no new Chrome permissions", () => {
   const allowedPermissions = ["downloads", "sidePanel", "scripting", "storage", "tabs"];
 
