@@ -39,14 +39,24 @@ test("top tab navigation exposes only Transcript and Library", () => {
   assert.match(sidePanelCss, /#view-transcript\[hidden\]/);
 });
 
-test("library header is simplified and does not carry permanent dashboard copy", () => {
-  assert.match(sidePanelHtml, /<h1 class="library-heading">Library<\/h1>/);
+test("library heading is kept for a11y but visually hidden (tab already labels it)", () => {
+  // The Library tab already names the view, so the heading is not shown.
+  assert.match(sidePanelHtml, /<h1 class="library-heading visually-hidden">Library<\/h1>/);
+  assert.doesNotMatch(sidePanelHtml, /<h1 class="library-heading">Library<\/h1>/);
+  // The visible library header wrapper is gone.
+  assert.doesNotMatch(sidePanelHtml, /<header class="library-header">/);
+  assert.doesNotMatch(sidePanelCss, /\.library-header \{/);
   assert.doesNotMatch(sidePanelHtml, /Your Transcript Library/);
-  assert.doesNotMatch(
-    sidePanelHtml,
-    /Find, organize, and re-export transcripts you&rsquo;ve saved/,
-  );
   assert.doesNotMatch(sidePanelCss, /\.library-subheading/);
+});
+
+test("search is the first control in the Library tab", () => {
+  const headingIndex = sidePanelHtml.indexOf('class="library-heading');
+  const searchIndex = sidePanelHtml.indexOf('id="library-search-input"');
+  const filtersIndex = sidePanelHtml.indexOf('id="library-filters"');
+
+  assert.ok(searchIndex > headingIndex, "search follows the hidden heading");
+  assert.ok(searchIndex < filtersIndex, "search comes before the filters");
 });
 
 test("library dashboard has search, filters, and sort controls", () => {

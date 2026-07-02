@@ -1856,18 +1856,8 @@ body::before {
   display: none;
 }
 
-.library-header {
-  flex: 0 0 auto;
-  padding: 10px 14px 6px;
-}
-
-.library-heading {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0;
-}
+/* The Library tab already labels this view, so the heading is kept only
+   for screen readers (visually-hidden) and adds no visible chrome. */
 
 .library-controls {
   flex: 0 0 auto;
