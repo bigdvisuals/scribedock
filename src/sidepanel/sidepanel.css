@@ -2683,10 +2683,127 @@ body::before {
   background: var(--danger-soft);
 }
 
-.library-privacy {
-  flex: 0 0 auto;
+/* Library settings modal */
+
+.library-settings {
+  position: fixed;
+  inset: 0;
+  z-index: 42;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(3, 8, 6, 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.library-settings[hidden] {
+  display: none;
+}
+
+.library-settings-card {
+  width: 100%;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: rgba(20, 32, 27, 0.98);
+  box-shadow: var(--shadow-shell);
+}
+
+.library-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.library-settings-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.library-settings-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.library-settings-close:hover {
+  color: var(--text-primary);
+}
+
+.library-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.library-settings-section-title {
   margin: 0;
-  padding: 8px 14px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.library-settings-section.is-danger-zone .library-settings-section-title {
+  color: var(--danger);
+}
+
+.library-settings-note {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.library-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.library-settings-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--surface-inset);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.library-settings-btn:hover {
+  color: var(--text-primary);
+  background: var(--surface-control);
+}
+
+.library-settings-btn.is-danger {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.library-settings-btn.is-danger:hover {
+  border-color: rgba(226, 109, 109, 0.36);
+  background: rgba(226, 109, 109, 0.15);
+}
+
+.library-settings-privacy {
+  margin: 0;
+  padding-top: 4px;
   border-top: 1px solid var(--border-subtle);
   color: var(--text-muted-token);
   font-size: 10px;

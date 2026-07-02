@@ -3424,8 +3424,13 @@ document.addEventListener('DOMContentLoaded', () => {
     detailBack: document.getElementById('library-detail-back'),
     detailBody: document.getElementById('library-detail-body'),
     maintenanceSummary: document.getElementById('library-maintenance-summary'),
+    settingsOpen: document.getElementById('library-settings-open'),
+    settings: document.getElementById('library-settings'),
+    settingsClose: document.getElementById('library-settings-close'),
     maintenanceBackup: document.getElementById('library-export-backup'),
+    maintenanceImport: document.getElementById('library-import-backup'),
     maintenanceClear: document.getElementById('library-clear-library'),
+    importFile: document.getElementById('library-import-file'),
     prompt: document.getElementById('library-prompt'),
     promptTitle: document.getElementById('library-prompt-title'),
     promptInput: document.getElementById('library-prompt-input'),
@@ -4698,14 +4703,31 @@ document.addEventListener('DOMContentLoaded', () => {
       });
   }
 
+  function getBackupAdapter() {
+    const store = getLibraryStore();
+    const organizer = getLibraryOrganizer();
+
+    if (organizer && organizer.adapter) {
+      return organizer.adapter;
+    }
+
+    return store && store.adapter ? store.adapter : null;
+  }
+
   function exportLibraryBackup() {
     const store = getLibraryStore();
     const organizer = getLibraryOrganizer();
+    const adapter = getBackupAdapter();
     const exportHelpers = window.YTTranscriptExport;
 
     if (!store || !exportHelpers || typeof exportHelpers.downloadTextFile !== 'function') {
       return;
     }
+
+    const readJoin = (name) =>
+      adapter && typeof adapter.getAll === 'function'
+        ? adapter.getAll(name).catch(() => [])
+        : Promise.resolve([]);
 
     libraryReady = libraryReady
       .catch(() => {})
@@ -4713,7 +4735,9 @@ document.addEventListener('DOMContentLoaded', () => {
         Promise.all([
           store.getAllItems(),
           organizer && organizer.listCollections ? organizer.listCollections() : [],
-          organizer && organizer.listTags ? organizer.listTags() : []
+          organizer && organizer.listTags ? organizer.listTags() : [],
+          readJoin('itemTags'),
+          readJoin('itemCollections')
         ])
       )
       .then((results) => {
@@ -4722,7 +4746,9 @@ document.addEventListener('DOMContentLoaded', () => {
           exportedAt: new Date().toISOString(),
           items: results[0] || [],
           collections: results[1] || [],
-          tags: results[2] || []
+          tags: results[2] || [],
+          itemTags: results[3] || [],
+          itemCollections: results[4] || []
         };
         const filename = 'scribedock-library-' + new Date().toISOString().slice(0, 10) + '.json';
         const didDownload = exportHelpers.downloadTextFile(
@@ -4739,6 +4765,149 @@ document.addEventListener('DOMContentLoaded', () => {
       .catch(() => {
         showLibraryToast('Backup failed.');
       });
+  }
+
+  // Validates a parsed backup object. A valid backup is an object with an
+  // "items" array (older backups may lack collections/tags/join rows).
+  function isValidLibraryBackup(data) {
+    return Boolean(data) && typeof data === 'object' && Array.isArray(data.items);
+  }
+
+  function countValidBackupItems(data) {
+    if (!isValidLibraryBackup(data)) {
+      return 0;
+    }
+
+    return data.items.filter((item) => item && item.id).length;
+  }
+
+  function openImportFilePicker() {
+    if (!libraryUi.importFile) {
+      return;
+    }
+
+    libraryUi.importFile.value = '';
+    libraryUi.importFile.click();
+  }
+
+  function handleImportFileSelected(event) {
+    const input = event && event.target;
+    const file = input && input.files && input.files[0];
+
+    if (!file) {
+      return;
+    }
+
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      let data = null;
+
+      try {
+        data = JSON.parse(String(reader.result || ''));
+      } catch (error) {
+        showLibraryToast('This does not look like a valid ScribeDock backup.');
+        return;
+      }
+
+      if (!isValidLibraryBackup(data)) {
+        showLibraryToast('This does not look like a valid ScribeDock backup.');
+        return;
+      }
+
+      const validCount = countValidBackupItems(data);
+
+      if (validCount === 0) {
+        showLibraryToast('No saved transcripts found in this backup.');
+        return;
+      }
+
+      const confirmed = window.confirm(
+        'Import ' + validCount + ' saved transcript' + (validCount === 1 ? '' : 's') +
+        '? Existing matching items will be updated, not duplicated.'
+      );
+
+      if (!confirmed) {
+        return;
+      }
+
+      importLibraryBackup(data);
+    };
+
+    reader.onerror = () => {
+      showLibraryToast('Could not read that file.');
+    };
+
+    reader.readAsText(file);
+  }
+
+  // Merge-imports a validated backup. Items are upserted by stable id (never
+  // duplicated), and collections/tags/links are restored when present. The
+  // current Library is not cleared.
+  function importLibraryBackup(data) {
+    const store = getLibraryStore();
+    const adapter = getBackupAdapter();
+
+    if (!store || typeof store.saveTranscriptItem !== 'function') {
+      return;
+    }
+
+    const items = Array.isArray(data.items) ? data.items.filter((item) => item && item.id) : [];
+    const collections = Array.isArray(data.collections) ? data.collections : [];
+    const tags = Array.isArray(data.tags) ? data.tags : [];
+    const itemTags = Array.isArray(data.itemTags) ? data.itemTags : [];
+    const itemCollections = Array.isArray(data.itemCollections) ? data.itemCollections : [];
+
+    const putIfPresent = (name, rows) =>
+      adapter && typeof adapter.put === 'function'
+        ? rows
+            .filter((row) => row && row.id)
+            .reduce(
+              (chain, row) => chain.then(() => adapter.put(name, row)).catch(() => {}),
+              Promise.resolve()
+            )
+        : Promise.resolve();
+
+    libraryReady = libraryReady.catch(() => {});
+
+    items.forEach((item) => {
+      libraryReady = libraryReady
+        .then(() => store.saveTranscriptItem(item))
+        .catch(() => {});
+    });
+
+    libraryReady = libraryReady
+      .then(() => putIfPresent('collections', collections))
+      .then(() => putIfPresent('tags', tags))
+      .then(() => putIfPresent('itemTags', itemTags))
+      .then(() => putIfPresent('itemCollections', itemCollections))
+      .catch(() => {});
+
+    refreshLibraryUi().then(() => {
+      showLibraryToast('Imported ' + items.length + ' saved transcript' + (items.length === 1 ? '' : 's') + '.');
+    });
+  }
+
+  function openLibrarySettings() {
+    if (!libraryUi.settings) {
+      return;
+    }
+
+    libraryUi.settings.hidden = false;
+
+    if (libraryUi.settingsClose) {
+      libraryUi.settingsClose.focus();
+    }
+  }
+
+  function closeLibrarySettings() {
+    if (libraryUi.settings) {
+      libraryUi.settings.hidden = true;
+    }
+
+    if (libraryUi.settingsOpen) {
+      libraryUi.settingsOpen.focus();
+    }
   }
 
   function clearLibrary() {
@@ -4855,8 +5024,33 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryUi.detailBack.addEventListener('click', closeDetail);
   }
 
+  if (libraryUi.settingsOpen) {
+    libraryUi.settingsOpen.addEventListener('click', openLibrarySettings);
+  }
+  if (libraryUi.settingsClose) {
+    libraryUi.settingsClose.addEventListener('click', closeLibrarySettings);
+  }
+  if (libraryUi.settings) {
+    libraryUi.settings.addEventListener('click', (event) => {
+      if (event.target === libraryUi.settings) {
+        closeLibrarySettings();
+      }
+    });
+    libraryUi.settings.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeLibrarySettings();
+      }
+    });
+  }
   if (libraryUi.maintenanceBackup) {
     libraryUi.maintenanceBackup.addEventListener('click', exportLibraryBackup);
+  }
+  if (libraryUi.maintenanceImport) {
+    libraryUi.maintenanceImport.addEventListener('click', openImportFilePicker);
+  }
+  if (libraryUi.importFile) {
+    libraryUi.importFile.addEventListener('change', handleImportFileSelected);
   }
   if (libraryUi.maintenanceClear) {
     libraryUi.maintenanceClear.addEventListener('click', clearLibrary);

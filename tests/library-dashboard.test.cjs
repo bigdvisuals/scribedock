@@ -28,7 +28,10 @@ test("top tab navigation exposes only Transcript and Library", () => {
   assert.match(sidePanelHtml, /id="tab-transcript"[\s\S]*>Transcript</);
   assert.match(sidePanelHtml, /id="tab-library"[\s\S]*>Library/);
   assert.doesNotMatch(sidePanelHtml, /id="tab-settings"/);
-  assert.doesNotMatch(sidePanelHtml, />Settings</);
+  // No Settings *tab* in the tab nav (a footer Settings button is fine).
+  const navStart = sidePanelHtml.indexOf('id="tab-nav"');
+  const navEnd = sidePanelHtml.indexOf("</nav>", navStart);
+  assert.doesNotMatch(sidePanelHtml.slice(navStart, navEnd), />Settings</);
   assert.match(sidePanelHtml, /id="view-transcript"/);
   assert.match(sidePanelHtml, /id="view-library"/);
   assert.doesNotMatch(sidePanelHtml, /id="view-settings"/);
@@ -191,17 +194,93 @@ test("library view carries the local-privacy copy", () => {
   assert.doesNotMatch(sidePanelHtml, /id="view-settings"/);
 });
 
-test("library backup + clear actions live inside the Library view", () => {
+test("the Library footer shows one Settings button, not admin buttons", () => {
   assert.match(sidePanelHtml, /id="library-maintenance-summary"/);
-  assert.match(sidePanelHtml, /id="library-export-backup"/);
-  assert.match(sidePanelHtml, /id="library-clear-library"/);
-  assert.doesNotMatch(sidePanelHtml, /id="settings-export-backup"/);
-  assert.doesNotMatch(sidePanelHtml, /id="settings-clear-library"/);
-  assert.match(sidePanelScript, /function exportLibraryBackup\(/);
-  assert.match(sidePanelScript, /function clearLibrary\(/);
-  assert.match(sidePanelScript, /maintenanceBackup/);
-  assert.match(sidePanelScript, /maintenanceClear/);
+  assert.match(sidePanelHtml, /id="library-settings-open"[\s\S]*>Settings</);
+  // The footer no longer exposes export/clear directly.
+  const footerStart = sidePanelHtml.indexOf('class="library-maintenance-actions"');
+  const footerEnd = sidePanelHtml.indexOf("</div>", footerStart);
+  const footer = sidePanelHtml.slice(footerStart, footerEnd);
+  assert.doesNotMatch(footer, /library-export-backup/);
+  assert.doesNotMatch(footer, /library-clear-library/);
   assert.match(sidePanelCss, /\.library-maintenance \{/);
+});
+
+test("the settings modal holds export, import, and a danger-zone clear", () => {
+  assert.match(sidePanelHtml, /id="library-settings"/);
+  assert.match(sidePanelHtml, /role="dialog"[\s\S]*aria-labelledby="library-settings-title"/);
+  assert.match(sidePanelHtml, /id="library-export-backup"[\s\S]*>Export backup</);
+  assert.match(sidePanelHtml, /id="library-import-backup"[\s\S]*>Import backup</);
+  assert.match(sidePanelHtml, /id="library-clear-library"[\s\S]*is-danger[\s\S]*>Clear Library</);
+  assert.match(sidePanelHtml, /is-danger-zone/);
+  // Hidden JSON file input for importing.
+  assert.match(sidePanelHtml, /id="library-import-file"[\s\S]*type="file"[\s\S]*accept="application\/json,\.json"/);
+  // Local-privacy note lives in the modal.
+  assert.match(sidePanelHtml, /Your Library is stored locally in your browser\./);
+  assert.match(sidePanelScript, /function openLibrarySettings\(/);
+  assert.match(sidePanelScript, /function closeLibrarySettings\(/);
+  assert.match(sidePanelCss, /\.library-settings-card \{/);
+});
+
+test("import validates the backup and merges by stable id without clearing", () => {
+  assert.match(sidePanelScript, /function importLibraryBackup\(data\)/);
+  assert.match(sidePanelScript, /function isValidLibraryBackup\(data\)/);
+  assert.match(sidePanelScript, /function handleImportFileSelected\(/);
+  // Invalid JSON / not-a-backup toast.
+  assert.match(sidePanelScript, /This does not look like a valid ScribeDock backup\./);
+  // No valid items toast.
+  assert.match(sidePanelScript, /No saved transcripts found in this backup\./);
+  // Confirm before importing, mentioning merge (not duplicate) behavior.
+  assert.match(sidePanelScript, /Existing matching items will be updated, not duplicated\./);
+  // Upsert by id via the store; never clears during import.
+  assert.match(sidePanelScript, /store\.saveTranscriptItem\(item\)/);
+  assert.doesNotMatch(
+    sidePanelScript.slice(
+      sidePanelScript.indexOf("function importLibraryBackup"),
+      sidePanelScript.indexOf("function openLibrarySettings"),
+    ),
+    /store\.clear\(/,
+  );
+});
+
+test("import behaviour: validation + item counting", () => {
+  // Evaluate isValidLibraryBackup and countValidBackupItems in isolation.
+  function extract(name) {
+    const marker = "function " + name + "(";
+    const start = sidePanelScript.indexOf(marker);
+    const bodyStart = sidePanelScript.indexOf("{", start);
+    let depth = 0;
+    let end = bodyStart;
+    for (let i = bodyStart; i < sidePanelScript.length; i += 1) {
+      if (sidePanelScript[i] === "{") depth += 1;
+      if (sidePanelScript[i] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    return sidePanelScript.slice(start, end);
+  }
+
+  const src = extract("isValidLibraryBackup") + "\n" + extract("countValidBackupItems");
+  // eslint-disable-next-line no-new-func
+  const api = new Function(
+    src + "\nreturn { isValidLibraryBackup, countValidBackupItems };",
+  )();
+
+  assert.equal(api.isValidLibraryBackup(null), false);
+  assert.equal(api.isValidLibraryBackup({ nope: 1 }), false);
+  assert.equal(api.isValidLibraryBackup({ items: [] }), true);
+  // Older backups with only items still validate.
+  assert.equal(api.isValidLibraryBackup({ items: [{ id: "video:a" }] }), true);
+  assert.equal(
+    api.countValidBackupItems({ items: [{ id: "video:a" }, { id: "video:b" }, { noId: 1 }] }),
+    2,
+  );
+  assert.equal(api.countValidBackupItems({ items: [] }), 0);
+  assert.equal(api.countValidBackupItems(null), 0);
 });
 
 test("dashboard never claims videos are downloaded", () => {
