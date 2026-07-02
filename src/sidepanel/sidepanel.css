@@ -2767,33 +2767,19 @@ body::before {
   display: none;
 }
 
-/* Playlist/channel saved status + unsaved-only download */
+/* Playlist/channel saved-vs-unsaved Library awareness — a quiet helper line
+   that sits under the single download button and never competes with it. */
 
 .library-collection-status {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--accent-bg);
-  color: var(--text-secondary);
-  font-size: 11px;
+  margin: 6px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
   line-height: 1.5;
 }
 
 .library-collection-status[hidden] {
-  display: none;
-}
-
-.library-collection-status strong {
-  color: var(--accent-strong);
-}
-
-.library-new-only {
-  color: var(--accent-strong);
-  border-color: var(--border-selected);
-  background: var(--accent-bg);
-}
-
-.library-new-only[hidden] {
   display: none;
 }

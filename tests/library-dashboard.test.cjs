@@ -199,44 +199,78 @@ test("dashboard never claims videos are downloaded", () => {
   assert.doesNotMatch(sidePanelScript, /video downloaded/i);
 });
 
-test("playlist and channel views expose unsaved-only download controls", () => {
-  assert.match(sidePanelHtml, /id="btn-download-channel-new"[\s\S]*>Download unsaved</);
-  assert.match(sidePanelHtml, /id="btn-download-playlist-new"[\s\S]*>Download unsaved</);
+test("playlist and channel download rows expose a single download button", () => {
+  // The separate "Download unsaved" / "Download New Only" button is gone.
+  assert.doesNotMatch(sidePanelHtml, /id="btn-download-channel-new"/);
+  assert.doesNotMatch(sidePanelHtml, /id="btn-download-playlist-new"/);
+  assert.doesNotMatch(sidePanelHtml, /Download unsaved/);
+  assert.doesNotMatch(sidePanelHtml, /Download New Only/);
+  assert.doesNotMatch(sidePanelScript, /newOnly/);
+  assert.doesNotMatch(sidePanelCss, /\.library-new-only/);
+
+  // Exactly one download button remains per collection view.
+  assert.match(sidePanelHtml, /id="btn-download-channel-zip"/);
+  assert.match(sidePanelHtml, /id="btn-download-playlist-zip"/);
+
+  // A quiet Library-awareness status line remains.
   assert.match(sidePanelHtml, /id="channel-library-status"/);
   assert.match(sidePanelHtml, /id="playlist-library-status"/);
   assert.match(sidePanelCss, /\.library-collection-status \{/);
-  assert.doesNotMatch(sidePanelHtml, /Download New Only/);
 });
 
-test("unsaved-only download filters saved transcripts", () => {
-  assert.match(sidePanelScript, /function splitExportSuccessesBySaved\(/);
-  assert.match(sidePanelScript, /function refreshCollectionLibraryStatus\(/);
-  assert.match(sidePanelScript, /downloadChannelZip\(\{ newOnly: true \}\)/);
-  assert.match(sidePanelScript, /downloadPlaylistZip\(\{ newOnly: true \}\)/);
-  // Unsaved-only export must filter successes down to videos not already saved.
-  assert.match(sidePanelScript, /exportData\.successes = split\.newVideos;/);
-  assert.match(sidePanelScript, /already in your Library/);
+test("collection status line stays subtle (no heavy pill/green block)", () => {
+  const start = sidePanelCss.indexOf(".library-collection-status {");
+  const end = sidePanelCss.indexOf("}", start);
+  const rule = sidePanelCss.slice(start, end);
+
+  assert.ok(start >= 0, "collection status rule exists");
+  assert.match(rule, /border:\s*0/);
+  assert.match(rule, /background:\s*none/);
+  assert.doesNotMatch(rule, /var\(--accent-bg\)/);
 });
 
-test("unsaved-only action appears only when it skips saved transcripts", () => {
-  assert.match(
-    sidePanelScript,
-    /const shouldShowNewOnly = split\.savedCount > 0 && split\.newCount > 0;/,
+test("collection status uses subtle saved-vs-unsaved copy states", () => {
+  assert.match(sidePanelScript, /function buildCollectionStatusCopy\(split\)/);
+  // Mixed state: "1 saved · 2 unsaved" (middot stored as a · escape).
+  assert.match(sidePanelScript, /savedCount \+ ' saved \\u00b7 ' \+ newCount \+ ' unsaved'/);
+  // All unsaved: "3 transcripts ready"
+  assert.match(sidePanelScript, /total \+ ' ' \+ noun \+ ' ready'/);
+  // All saved: "All 3 transcripts are already in Library"
+  assert.match(sidePanelScript, /'All ' \+ total \+ ' ' \+ noun \+ ' are already in Library'/);
+  assert.doesNotMatch(sidePanelScript, /video downloaded/i);
+});
+
+test("collection status copy handles each saved/unsaved combination", () => {
+  // Extract and evaluate buildCollectionStatusCopy in isolation.
+  const marker = "function buildCollectionStatusCopy(split)";
+  const start = sidePanelScript.indexOf(marker);
+  assert.ok(start >= 0, "buildCollectionStatusCopy exists");
+  const bodyStart = sidePanelScript.indexOf("{", start);
+  let depth = 0;
+  let end = bodyStart;
+  for (let i = bodyStart; i < sidePanelScript.length; i += 1) {
+    if (sidePanelScript[i] === "{") depth += 1;
+    if (sidePanelScript[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  const source = sidePanelScript.slice(start, end);
+  // eslint-disable-next-line no-new-func
+  const buildCopy = new Function(source + "\nreturn buildCollectionStatusCopy;")();
+
+  assert.equal(buildCopy({ total: 3, savedCount: 1, newCount: 2 }), "1 saved · 2 unsaved");
+  assert.equal(buildCopy({ total: 3, savedCount: 0, newCount: 3 }), "3 transcripts ready");
+  assert.equal(buildCopy({ total: 1, savedCount: 0, newCount: 1 }), "1 transcript ready");
+  assert.equal(
+    buildCopy({ total: 3, savedCount: 3, newCount: 0 }),
+    "All 3 transcripts are already in Library",
   );
-  assert.match(sidePanelScript, /newButton\.hidden = !shouldShowNewOnly;/);
-  assert.match(
-    sidePanelScript,
-    /newButton\.disabled = !shouldShowNewOnly \|\| sidePanelState\.isPreparingZip;/,
-  );
-});
-
-test("collection status uses transcript-focused saved-vs-unsaved wording", () => {
-  assert.match(sidePanelScript, /saved in Library \\u00b7/);
-  assert.match(sidePanelScript, /unsaved ' \+ unsavedNoun \+ ' available/);
-  assert.match(sidePanelScript, /All available transcripts are already in your Library\./);
-  assert.match(sidePanelScript, /Download ' \+ split\.newCount \+ ' new ' \+ unsavedNoun/);
-  assert.doesNotMatch(sidePanelScript, /new available/);
-  assert.doesNotMatch(sidePanelScript, /videos downloaded to your Library/i);
+  assert.equal(buildCopy({ total: 0, savedCount: 0, newCount: 0 }), "");
+  assert.equal(buildCopy(null), "");
 });
 
 test("the dashboard adds no new Chrome permissions", () => {
