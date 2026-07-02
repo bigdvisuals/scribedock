@@ -2111,8 +2111,11 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.bulkExportFormatChannel.disabled = sidePanelState.isPreparingZip;
 
     if (!sidePanelState.isPreparingZip) {
+      // When the scan is paused or stopped early, make it obvious the button
+      // downloads the transcripts that are already available ("ready").
+      const readyWord = isPaused || isCancelled ? 'ready ' : '';
       elements.btnDownloadChannelZip.textContent =
-        `Download ${availableCount} ${isShortsTab ? 'Shorts ' : ''}${transcriptLabel}`;
+        `Download ${availableCount} ${isShortsTab ? 'Shorts ' : ''}${readyWord}${transcriptLabel}`;
     }
 
     if (isSettling) {
@@ -2242,7 +2245,9 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.bulkExportFormatPlaylist.disabled = sidePanelState.isPreparingZip;
 
     if (!sidePanelState.isPreparingZip) {
-      elements.btnDownloadPlaylistZip.textContent = `Download ${successCount} ${playlistTranscriptLabel}`;
+      const readyWord = isCancelled ? 'ready ' : '';
+      elements.btnDownloadPlaylistZip.textContent =
+        `Download ${successCount} ${readyWord}${playlistTranscriptLabel}`;
     }
     elements.btnCancelPlaylistOperation.hidden = !canCancelPlaylist;
     elements.btnCancelPlaylistOperation.disabled = !canCancelPlaylist;

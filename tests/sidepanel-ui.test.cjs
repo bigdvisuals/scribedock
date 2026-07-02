@@ -648,7 +648,7 @@ test("side panel renders playlist mode with separate controls", () => {
   assert.match(sidePanelScript, /SCAN_PLAYLIST_TRANSCRIPTS/);
   assert.match(sidePanelScript, /CANCEL_PLAYLIST_OPERATION/);
   assert.match(sidePanelScript, /GET_PLAYLIST_EXPORT_DATA/);
-  assert.match(sidePanelScript, /Download \$\{successCount\} \$\{playlistTranscriptLabel\}/);
+  assert.match(sidePanelScript, /Download \$\{successCount\} \$\{readyWord\}\$\{playlistTranscriptLabel\}/);
   assert.match(sidePanelCss, /\.playlist-state\s*\{/);
 });
 
@@ -907,7 +907,7 @@ test("channel ZIP export keeps manifest and failed reports while adding a README
 
 test("side panel labels partial exports clearly when scans are paused or cancelled", () => {
   assert.match(sidePanelScript, /Download what's ready so far\./);
-  assert.match(sidePanelScript, /Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{transcriptLabel\}/);
+  assert.match(sidePanelScript, /Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{readyWord\}\$\{transcriptLabel\}/);
   assert.match(sidePanelScript, /safeScanState\.status === 'paused'/);
   assert.match(sidePanelScript, /safeScanState\.status === 'cancelled'/);
 });
@@ -957,7 +957,7 @@ test("side panel uses state-based channel actions and cleaner progress labels", 
   assert.match(sidePanelScript, /`Scan newly loaded \$\{itemLabel\}`/);
   assert.match(
     sidePanelScript,
-    /`Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{transcriptLabel\}`/,
+    /`Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{readyWord\}\$\{transcriptLabel\}`/,
   );
 });
 

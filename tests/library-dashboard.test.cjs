@@ -273,6 +273,25 @@ test("collection status copy handles each saved/unsaved combination", () => {
   assert.equal(buildCopy(null), "");
 });
 
+test("paused/stopped scans still offer a clear download-ready action", () => {
+  // The single download button is shown for paused/cancelled/completed states.
+  assert.match(
+    sidePanelScript,
+    /shouldShowDownloadAction = !isSettling && \(isScanning \|\| isPausing \|\| isPaused \|\| isCancelled \|\| isCompleted\)/,
+  );
+  // When paused or stopped early, the label says "ready" so it's obviously
+  // the action that downloads what's already available.
+  assert.match(sidePanelScript, /const readyWord = isPaused \|\| isCancelled \? 'ready ' : ''/);
+  assert.match(sidePanelScript, /\$\{readyWord\}\$\{transcriptLabel\}/);
+  // The paused summary still tells the user results can be downloaded now.
+  assert.match(sidePanelScript, /available transcripts can be downloaded now/);
+  // The button only shows when there is something to download.
+  assert.match(
+    sidePanelScript,
+    /btnDownloadChannelZip\.hidden = !canDownloadTranscripts \|\| !shouldShowDownloadAction/,
+  );
+});
+
 test("the dashboard adds no new Chrome permissions", () => {
   const allowedPermissions = ["downloads", "sidePanel", "scripting", "storage", "tabs"];
 
