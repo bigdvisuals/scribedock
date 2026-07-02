@@ -3727,6 +3727,28 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryUi.savedCount.textContent = count + ' saved';
   }
 
+  // Single source of truth for refreshing the Library after any mutation
+  // (tag/collection/favorite change, delete, clear, import). Reloads items from
+  // the store, then re-renders the grid, counts, tab badge, empty state,
+  // maintenance summary, and the open detail. loadLibraryItems() owns the
+  // libraryReady chain; we append the extra UI updates to it.
+  function refreshLibraryUi() {
+    loadLibraryItems();
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => {
+        renderLibraryMaintenanceSummary();
+
+        if (libraryState.detailItemId) {
+          renderDetail(libraryState.detailItemId);
+        }
+      })
+      .catch(() => {});
+
+    return libraryReady;
+  }
+
   function getVisibleItems() {
     const searchApi = window.YTTranscriptLibrarySearch;
 
@@ -3862,6 +3884,49 @@ document.addEventListener('DOMContentLoaded', () => {
     return button;
   }
 
+  // Renders a compact tag/collection strip for a card: at most 2 tags, then a
+  // "+N" pill, then a single subtle collection pill. Returns null when empty so
+  // cards without tags/collections stay clean.
+  function buildCardChips(item) {
+    const tags = Array.isArray(item.tags) ? item.tags : [];
+    const collectionNames = Array.isArray(item.collectionNames) ? item.collectionNames : [];
+
+    if (tags.length === 0 && collectionNames.length === 0) {
+      return null;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'library-card-chips';
+
+    tags.slice(0, 2).forEach((tag) => {
+      const chip = document.createElement('span');
+      chip.className = 'library-card-chip is-tag';
+      chip.textContent = '#' + tag;
+      row.appendChild(chip);
+    });
+
+    if (tags.length > 2) {
+      const more = document.createElement('span');
+      more.className = 'library-card-chip is-more';
+      more.textContent = '+' + (tags.length - 2);
+      more.title = tags.slice(2).map((tag) => '#' + tag).join(' ');
+      row.appendChild(more);
+    }
+
+    if (collectionNames.length > 0) {
+      const collection = document.createElement('span');
+      collection.className = 'library-card-chip is-collection';
+      collection.textContent = collectionNames[0];
+      if (collectionNames.length > 1) {
+        collection.textContent = collectionNames[0] + ' +' + (collectionNames.length - 1);
+        collection.title = collectionNames.join(', ');
+      }
+      row.appendChild(collection);
+    }
+
+    return row;
+  }
+
   function renderLibraryCard(item) {
     const card = document.createElement('div');
     card.className = 'library-card';
@@ -3911,6 +3976,11 @@ document.addEventListener('DOMContentLoaded', () => {
       subEl.className = 'library-card-sub';
       subEl.textContent = sub;
       main.appendChild(subEl);
+    }
+
+    const chips = buildCardChips(item);
+    if (chips) {
+      main.appendChild(chips);
     }
 
     const actions = document.createElement('div');
@@ -4355,13 +4425,9 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryReady = libraryReady
       .catch(() => {})
       .then(() => organizer.removeTagFromItem(itemId, tagId))
-      .then(() => loadLibraryItems())
-      .then(() => {
-        if (libraryState.detailItemId === itemId) {
-          renderDetail(itemId);
-        }
-      })
       .catch(() => {});
+
+    refreshLibraryUi();
   }
 
   function toggleItemCollection(itemId, collectionId, next) {
@@ -4371,48 +4437,41 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const action = next
-      ? organizer.addItemToCollection(itemId, collectionId)
-      : organizer.removeItemFromCollection(itemId, collectionId);
-
     libraryReady = libraryReady
       .catch(() => {})
-      .then(() => action)
-      .then(() => loadLibraryItems())
-      .then(() => {
-        if (libraryState.detailItemId === itemId) {
-          renderDetail(itemId);
-        }
-      })
+      .then(() =>
+        next
+          ? organizer.addItemToCollection(itemId, collectionId)
+          : organizer.removeItemFromCollection(itemId, collectionId)
+      )
       .catch(() => {});
+
+    refreshLibraryUi();
   }
 
   function applyTagToItems(itemIds, label) {
     const organizer = getLibraryOrganizer();
+    const ids = Array.isArray(itemIds) ? itemIds.filter(Boolean) : [];
 
-    if (!organizer || !label) {
+    if (!organizer || !label || ids.length === 0) {
       return;
     }
 
     libraryReady = libraryReady.catch(() => {});
-    (itemIds || []).forEach((itemId) => {
+    ids.forEach((itemId) => {
       libraryReady = libraryReady
         .then(() => organizer.addTagToItem(itemId, label))
         .catch(() => {});
     });
-    libraryReady = libraryReady
-      .then(() => loadLibraryItems())
-      .then(() => {
-        if (libraryState.detailItemId) {
-          renderDetail(libraryState.detailItemId);
-        }
-        showLibraryToast('Tag added.');
-      })
-      .catch(() => {});
+
+    refreshLibraryUi().then(() => {
+      showLibraryToast(ids.length > 1 ? 'Tag added to ' + ids.length + ' items.' : 'Tag added.');
+    });
   }
 
   function createCollectionAndAssign(itemIds, name) {
     const organizer = getLibraryOrganizer();
+    const ids = Array.isArray(itemIds) ? itemIds.filter(Boolean) : [];
 
     if (!organizer || !name) {
       return;
@@ -4423,38 +4482,36 @@ document.addEventListener('DOMContentLoaded', () => {
       .then(() => organizer.createCollection(name))
       .then((collection) => {
         let chain = Promise.resolve();
-        (itemIds || []).forEach((itemId) => {
+        ids.forEach((itemId) => {
           chain = chain.then(() => organizer.addItemToCollection(itemId, collection.id));
         });
         return chain;
       })
-      .then(() => loadLibraryItems())
-      .then(() => {
-        if (libraryState.detailItemId) {
-          renderDetail(libraryState.detailItemId);
-        }
-        showLibraryToast('Collection created.');
-      })
       .catch(() => {});
+
+    refreshLibraryUi().then(() => {
+      showLibraryToast('Collection created.');
+    });
   }
 
   function moveItemsToExistingCollection(itemIds, collectionId) {
     const organizer = getLibraryOrganizer();
+    const ids = Array.isArray(itemIds) ? itemIds.filter(Boolean) : [];
 
-    if (!organizer || !collectionId) {
+    if (!organizer || !collectionId || ids.length === 0) {
       return;
     }
 
     libraryReady = libraryReady.catch(() => {});
-    (itemIds || []).forEach((itemId) => {
+    ids.forEach((itemId) => {
       libraryReady = libraryReady
         .then(() => organizer.addItemToCollection(itemId, collectionId))
         .catch(() => {});
     });
-    libraryReady = libraryReady
-      .then(() => loadLibraryItems())
-      .then(() => showLibraryToast('Moved to collection.'))
-      .catch(() => {});
+
+    refreshLibraryUi().then(() => {
+      showLibraryToast('Moved to collection.');
+    });
   }
 
   function deleteItems(itemIds) {
@@ -4489,13 +4546,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ids.indexOf(libraryState.detailItemId) !== -1) {
           closeDetail();
         }
-        return loadLibraryItems();
-      })
-      .then(() => {
-        updateBulkbar();
-        showLibraryToast('Removed from Library.');
       })
       .catch(() => {});
+
+    refreshLibraryUi().then(() => {
+      updateBulkbar();
+      showLibraryToast('Removed from Library.');
+    });
   }
 
   // --- Bulk actions --------------------------------------------------------
@@ -4703,15 +4760,18 @@ document.addEventListener('DOMContentLoaded', () => {
       .catch(() => {})
       .then(() => store.clear())
       .then(() => {
-        libraryState.items = [];
         libraryState.selected = {};
         libraryState.detailItemId = '';
-        renderLibraryGrid();
-        updateLibraryTabCount();
-        renderLibraryMaintenanceSummary();
-        showLibraryToast('Library cleared.');
+        if (libraryUi.viewDetail) {
+          libraryUi.viewDetail.hidden = true;
+        }
       })
       .catch(() => {});
+
+    refreshLibraryUi().then(() => {
+      updateBulkbar();
+      showLibraryToast('Library cleared.');
+    });
   }
 
   // --- Event wiring --------------------------------------------------------

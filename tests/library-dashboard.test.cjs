@@ -321,6 +321,53 @@ test("channel rows use a bare circular avatar, not the video thumbnail box", () 
   assert.match(sidePanelCss, /\.library-card-media \{[\s\S]*?border:\s*1px solid var\(--border-subtle\)/);
 });
 
+test("library cards render up to two tags with a +N pill and a collection pill", () => {
+  assert.match(sidePanelScript, /function buildCardChips\(item\)/);
+  // Max two tags shown, then a +N overflow pill.
+  assert.match(sidePanelScript, /tags\.slice\(0, 2\)/);
+  assert.match(sidePanelScript, /'\+' \+ \(tags\.length - 2\)/);
+  // A subtle single collection pill, not a big section.
+  assert.match(sidePanelScript, /is-collection/);
+  assert.match(sidePanelScript, /collectionNames\[0\]/);
+  assert.match(sidePanelCss, /\.library-card-chip\.is-tag \{/);
+  assert.match(sidePanelCss, /\.library-card-chip\.is-collection \{/);
+});
+
+test("tag removal and bulk tag/collection actions run through the store", () => {
+  assert.match(sidePanelScript, /organizer\.removeTagFromItem\(itemId, tagId\)/);
+  assert.match(sidePanelScript, /organizer\.addTagToItem\(itemId, label\)/);
+  assert.match(sidePanelScript, /organizer\.addItemToCollection\(itemId, collectionId\)/);
+  assert.match(sidePanelScript, /organizer\.createCollection\(name\)/);
+  // Manage panel wires a remove (x) button per tag.
+  assert.match(sidePanelScript, /removeTagFromItem\(item\.id, tagId\)/);
+  assert.match(sidePanelScript, /Remove tag /);
+});
+
+test("every library mutation refreshes the shared UI (counts + badge)", () => {
+  assert.match(sidePanelScript, /function refreshLibraryUi\(\)/);
+  // Mutations call the shared refresh instead of ad-hoc renders.
+  const mutationRefreshes = sidePanelScript.match(/refreshLibraryUi\(\)/g) || [];
+  assert.ok(mutationRefreshes.length >= 6, "refreshLibraryUi is used by mutations");
+  // The refresh reloads items and updates the maintenance summary + open detail.
+  const start = sidePanelScript.indexOf("function refreshLibraryUi()");
+  const body = sidePanelScript.slice(start, start + 500);
+  assert.match(body, /loadLibraryItems\(\)/);
+  assert.match(body, /renderLibraryMaintenanceSummary\(\)/);
+  assert.match(body, /renderDetail\(libraryState\.detailItemId\)/);
+});
+
+test("the Library tab badge hides at zero and updates after mutations", () => {
+  // Badge shows a count when > 0 and is hidden when the library is empty.
+  assert.match(
+    sidePanelScript,
+    /if \(count > 0\) \{[\s\S]*tabLibraryCount\.hidden = false;[\s\S]*\} else \{[\s\S]*tabLibraryCount\.hidden = true;/,
+  );
+  // Clear + delete both go through the shared refresh so the badge is never stale.
+  const clearStart = sidePanelScript.indexOf("function clearLibrary()");
+  const clearBody = sidePanelScript.slice(clearStart, clearStart + 700);
+  assert.match(clearBody, /refreshLibraryUi\(\)/);
+});
+
 test("the dashboard adds no new Chrome permissions", () => {
   const allowedPermissions = ["downloads", "sidePanel", "scripting", "storage", "tabs"];
 

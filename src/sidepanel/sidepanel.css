@@ -2258,6 +2258,48 @@ body::before {
   line-height: 1.35;
 }
 
+/* Compact tag/collection strip on a card: up to 2 tags, a "+N" pill, and one
+   subtle collection pill. */
+.library-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.library-card-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 130px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-card-chip.is-tag {
+  border: 1px solid rgba(112, 230, 189, 0.24);
+  background: rgba(112, 230, 189, 0.08);
+  color: var(--accent-green);
+}
+
+.library-card-chip.is-more {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-control);
+  color: var(--text-soft);
+}
+
+.library-card-chip.is-collection {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-control);
+  color: var(--text-secondary);
+}
+
 .library-card-badge {
   display: inline-block;
   margin-right: 4px;

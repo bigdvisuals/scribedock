@@ -262,20 +262,25 @@
       });
     }
 
-    // Hydrates library items with their tag ids/labels and collection ids so the
-    // dashboard can render and search them in one pass.
+    // Hydrates library items with their tags and collections so the dashboard
+    // can render, search, and edit them in one pass. tags/tagIds stay index-
+    // aligned, and tagList carries {id, label} pairs so removal is reliable even
+    // if a tag record is missing a label.
     function decorateItems(items) {
       var safeItems = Array.isArray(items) ? items : [];
 
       return Promise.all([
         adapter.getAll("itemTags"),
         adapter.getAll("tags"),
-        adapter.getAll("itemCollections")
+        adapter.getAll("itemCollections"),
+        adapter.getAll("collections")
       ]).then(function combine(results) {
         var itemTagRows = Array.isArray(results[0]) ? results[0] : [];
         var tagRows = Array.isArray(results[1]) ? results[1] : [];
         var itemCollectionRows = Array.isArray(results[2]) ? results[2] : [];
+        var collectionRows = Array.isArray(results[3]) ? results[3] : [];
         var tagLabelById = {};
+        var collectionNameById = {};
 
         tagRows.forEach(function indexTag(tag) {
           if (tag && tag.id) {
@@ -283,37 +288,50 @@
           }
         });
 
-        var tagsByItem = {};
-        var tagIdsByItem = {};
-        var collectionsByItem = {};
-
-        itemTagRows.forEach(function groupTag(row) {
-          if (!row || !row.itemId) {
-            return;
-          }
-
-          if (!tagsByItem[row.itemId]) {
-            tagsByItem[row.itemId] = [];
-            tagIdsByItem[row.itemId] = [];
-          }
-
-          tagIdsByItem[row.itemId].push(row.tagId);
-
-          if (tagLabelById[row.tagId]) {
-            tagsByItem[row.itemId].push(tagLabelById[row.tagId]);
+        collectionRows.forEach(function indexCollection(collection) {
+          if (collection && collection.id) {
+            collectionNameById[collection.id] = collection.name;
           }
         });
 
+        var tagListByItem = {};
+        var collectionsByItem = {};
+        var collectionListByItem = {};
+
+        itemTagRows.forEach(function groupTag(row) {
+          if (!row || !row.itemId || !row.tagId) {
+            return;
+          }
+
+          if (!tagListByItem[row.itemId]) {
+            tagListByItem[row.itemId] = [];
+          }
+
+          // Fall back to the tag id's slug when a label record is missing so a
+          // tag is never silently dropped and stays removable.
+          var label = tagLabelById[row.tagId];
+          if (!label) {
+            label = String(row.tagId).replace(/^tag:/, "");
+          }
+
+          tagListByItem[row.itemId].push({ id: row.tagId, label: label });
+        });
+
         itemCollectionRows.forEach(function groupCollection(row) {
-          if (!row || !row.itemId) {
+          if (!row || !row.itemId || !row.collectionId) {
             return;
           }
 
           if (!collectionsByItem[row.itemId]) {
             collectionsByItem[row.itemId] = [];
+            collectionListByItem[row.itemId] = [];
           }
 
           collectionsByItem[row.itemId].push(row.collectionId);
+          collectionListByItem[row.itemId].push({
+            id: row.collectionId,
+            name: collectionNameById[row.collectionId] || "Collection"
+          });
         });
 
         return safeItems.map(function decorate(item) {
@@ -327,9 +345,21 @@
             decorated[key] = item[key];
           });
 
-          decorated.tags = tagsByItem[item.id] || [];
-          decorated.tagIds = tagIdsByItem[item.id] || [];
+          var tagList = tagListByItem[item.id] || [];
+          var collectionList = collectionListByItem[item.id] || [];
+
+          decorated.tagList = tagList;
+          decorated.tags = tagList.map(function toLabel(entry) {
+            return entry.label;
+          });
+          decorated.tagIds = tagList.map(function toId(entry) {
+            return entry.id;
+          });
           decorated.collectionIds = collectionsByItem[item.id] || [];
+          decorated.collectionList = collectionList;
+          decorated.collectionNames = collectionList.map(function toName(entry) {
+            return entry.name;
+          });
 
           return decorated;
         });

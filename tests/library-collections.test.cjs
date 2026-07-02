@@ -122,3 +122,62 @@ test("decorateItems hydrates tags and collection ids", async () => {
   assert.deepEqual(decorated[1].tags, []);
   assert.deepEqual(decorated[1].collectionIds, []);
 });
+
+test("decorateItems keeps tags and tagIds index-aligned and exposes tagList", async () => {
+  const { organizer } = makeOrganizer();
+
+  const aiTag = await organizer.addTagToItem("video:aaa", "ai");
+  const essayTag = await organizer.addTagToItem("video:aaa", "essay");
+
+  const decorated = await organizer.decorateItems([
+    { id: "video:aaa", type: "video", title: "Example" }
+  ]);
+  const item = decorated[0];
+
+  // tags[i] must correspond to tagIds[i] so removal by index is reliable.
+  assert.equal(item.tags.length, item.tagIds.length);
+  item.tags.forEach((label, i) => {
+    const entry = item.tagList.find((t) => t.id === item.tagIds[i]);
+    assert.ok(entry, "tagList has an entry for tagIds[" + i + "]");
+    assert.equal(entry.label, label);
+  });
+
+  const ids = item.tagIds.slice().sort();
+  assert.deepEqual(ids, [aiTag.id, essayTag.id].sort());
+});
+
+test("decorateItems exposes collection names for card display", async () => {
+  const { organizer } = makeOrganizer();
+  const research = await organizer.createCollection("Research");
+
+  await organizer.addItemToCollection("video:aaa", research.id);
+
+  const decorated = await organizer.decorateItems([
+    { id: "video:aaa", type: "video", title: "Example" }
+  ]);
+
+  assert.deepEqual(decorated[0].collectionNames, ["Research"]);
+  assert.equal(decorated[0].collectionList[0].id, research.id);
+});
+
+test("decorateItems still surfaces a tag whose label record is missing", async () => {
+  // Simulate an orphaned itemTags row (label record absent) and confirm the tag
+  // is not silently dropped and stays removable via its id.
+  const { adapter, organizer } = makeOrganizer();
+  await adapter.put("itemTags", {
+    id: "itemTag:orphan",
+    itemId: "video:aaa",
+    tagId: "tag:missing-label",
+    addedAt: new Date().toISOString()
+  });
+
+  const decorated = await organizer.decorateItems([
+    { id: "video:aaa", type: "video", title: "Example" }
+  ]);
+  const item = decorated[0];
+
+  assert.equal(item.tags.length, 1);
+  assert.equal(item.tagIds.length, 1);
+  assert.equal(item.tags[0], "missing-label");
+  assert.equal(item.tagIds[0], "tag:missing-label");
+});
