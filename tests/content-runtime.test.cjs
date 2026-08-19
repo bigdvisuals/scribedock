@@ -437,11 +437,32 @@ test("content script clears the single-run sentinel when bootstrap fails", () =>
   );
 });
 
-test("content script keeps stale availability rejections observed", () => {
-  assert.match(
-    contentScript,
-    /availabilityPromise\.catch\(function ignoreStaleAvailabilityError\(\) \{\}\);/,
-  );
+test("content script waits for a parsed document before detecting captions", () => {
+  // At document_start the DOM exposes no <script> tags, so detection would
+  // find neither the player response nor the InnerTube key and would fall
+  // back to refetching the whole watch page mid page-load.
+  assert.match(contentScript, /function waitForParsedDocument/);
+  assert.match(contentScript, /await waitForParsedDocument\(\);/);
+  assert.match(contentScript, /DOCUMENT_PARSE_WAIT_TIMEOUT_MS = 5000/);
+
+  const waitStart = contentScript.indexOf("function waitForParsedDocument");
+  const waitBody = contentScript.slice(waitStart, waitStart + 900);
+
+  // Must resolve even if DOMContentLoaded never arrives, and only wait when
+  // the document is genuinely still parsing.
+  assert.match(waitBody, /document\.readyState !== "loading"/);
+  assert.match(waitBody, /window\.setTimeout\(finish, DOCUMENT_PARSE_WAIT_TIMEOUT_MS\)/);
+  assert.match(waitBody, /document\.removeEventListener\("DOMContentLoaded", finish\)/);
+});
+
+test("content script creates the availability request only once it will be awaited", () => {
+  // Creating it lazily inside the try block means its rejection is always
+  // observed, so no unhandled rejection can escape.
+  const checkStart = contentScript.indexOf("function startTranscriptAvailabilityCheck");
+  const checkBody = contentScript.slice(checkStart, checkStart + 3000);
+
+  assert.match(checkBody, /availabilityPromise = promiseWithTimeout\(/);
+  assert.match(checkBody, /result = await availabilityPromise;/);
 });
 
 test("content script uses ScribeDock debug branding with the old flag as a fallback", () => {

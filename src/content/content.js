@@ -73,6 +73,7 @@
   var AVAILABILITY_RETRY_DELAYS_MS = [1200, 3000];
   var availabilityRetryCount = 0;
   var availabilityRetryTimerId = null;
+  var DOCUMENT_PARSE_WAIT_TIMEOUT_MS = 5000;
 
   function getYouTubeHelpers() {
     return window.YTTranscriptYouTube;
@@ -2565,6 +2566,38 @@
     }
   }
 
+  // Resolves once the document has parsed far enough to expose <script> tags.
+  // Always resolves (never rejects) and is bounded, so a missing
+  // DOMContentLoaded can never strand the transcript pipeline.
+  function waitForParsedDocument() {
+    if (document.readyState !== "loading") {
+      return Promise.resolve();
+    }
+
+    return new Promise(function waitForDomContentLoaded(resolve) {
+      var settled = false;
+      var timeoutId = null;
+
+      function finish() {
+        if (settled) {
+          return;
+        }
+
+        settled = true;
+
+        if (timeoutId) {
+          window.clearTimeout(timeoutId);
+        }
+
+        document.removeEventListener("DOMContentLoaded", finish);
+        resolve();
+      }
+
+      timeoutId = window.setTimeout(finish, DOCUMENT_PARSE_WAIT_TIMEOUT_MS);
+      document.addEventListener("DOMContentLoaded", finish);
+    });
+  }
+
   function clearAvailabilityRetryTimer() {
     if (availabilityRetryTimerId) {
       window.clearTimeout(availabilityRetryTimerId);
@@ -2675,19 +2708,6 @@
     }
 
     currentCacheReadPromise = null;
-    availabilityPromise = promiseWithTimeout(
-      transcript.detectTranscriptAvailability({
-        videoId: videoId,
-        document: document,
-        fetchFn: fetchFn,
-      }),
-      AVAILABILITY_TIMEOUT_MS,
-      "Transcript availability check timed out",
-    );
-    // The wrapper below can return before awaiting this promise (stale
-    // request); keep its rejection observed so it never surfaces as an
-    // unhandled rejection.
-    availabilityPromise.catch(function ignoreStaleAvailabilityError() {});
 
     currentPrefetchPromise = (async function prefetchTranscript() {
       var result;
@@ -2697,6 +2717,27 @@
       }
 
       try {
+        // Content scripts run at document_start, where the DOM still has no
+        // <script> tags. Detecting now would find neither the player response
+        // nor the InnerTube key and would fall back to refetching the entire
+        // watch page while the page itself is still loading — the slowest and
+        // most throttle-prone path, chosen at the worst possible moment.
+        await waitForParsedDocument();
+
+        if (requestId !== availabilityRequestId || currentVideoId !== videoId) {
+          return null;
+        }
+
+        availabilityPromise = promiseWithTimeout(
+          transcript.detectTranscriptAvailability({
+            videoId: videoId,
+            document: document,
+            fetchFn: fetchFn,
+          }),
+          AVAILABILITY_TIMEOUT_MS,
+          "Transcript availability check timed out",
+        );
+
         result = await availabilityPromise;
 
         if (requestId !== availabilityRequestId || currentVideoId !== videoId) {
