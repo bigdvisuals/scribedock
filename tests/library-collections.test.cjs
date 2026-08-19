@@ -181,3 +181,46 @@ test("decorateItems still surfaces a tag whose label record is missing", async (
   assert.equal(item.tags[0], "missing-label");
   assert.equal(item.tagIds[0], "tag:missing-label");
 });
+
+test("a collection can hold videos, playlists, and channel groups together", async () => {
+  const { organizer } = makeOrganizer();
+  const folder = await organizer.createCollection("AI Research");
+
+  await organizer.addItemToCollection("video:abc12345678", folder.id);
+  await organizer.addItemToCollection("playlist:PL123", folder.id);
+  await organizer.addItemToCollection("channel:UC123456789012345678901", folder.id);
+
+  const members = await organizer.getItemIdsInCollection(folder.id);
+  assert.deepEqual(members.sort(), [
+    "channel:UC123456789012345678901",
+    "playlist:PL123",
+    "video:abc12345678"
+  ]);
+});
+
+test("deleting a collection removes only the folder, not the saved items", async () => {
+  const adapter = store.createMemoryAdapter();
+  const libraryStore = store.createLibraryStore({ adapter });
+  const organizer = collections.createLibraryOrganizer({ adapter });
+
+  await libraryStore.saveTranscriptItem({
+    id: "video:abc12345678",
+    type: "video",
+    title: "Kept video",
+    transcriptText: "hello"
+  });
+
+  const folder = await organizer.createCollection("Temp folder");
+  await organizer.addItemToCollection("video:abc12345678", folder.id);
+
+  await organizer.deleteCollection(folder.id);
+
+  // Collection is gone...
+  const remaining = await organizer.listCollections();
+  assert.equal(remaining.length, 0);
+
+  // ...but the saved transcript survives.
+  const item = await libraryStore.getItem("video:abc12345678");
+  assert.ok(item, "saved transcript must remain after collection delete");
+  assert.equal(item.title, "Kept video");
+});

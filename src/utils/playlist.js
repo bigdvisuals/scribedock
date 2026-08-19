@@ -545,6 +545,20 @@
     });
   }
 
+  function normalizePlaylistConcurrency(value) {
+    var parsed = Math.floor(Number(value));
+
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return 1;
+    }
+
+    return Math.min(parsed, 6);
+  }
+
+  // Drives the queue with a bounded worker pool so several transcript fetches
+  // run at once. Throughput-only change: each video runs through the same
+  // fetchTranscript path, so transcript quality is unchanged. Cancel semantics
+  // are preserved (unprocessed in-flight videos are requeued).
   async function runPlaylistScanQueue(state, options) {
     var safeState = state || createPlaylistScanState();
     var safeOptions = options || {};
@@ -556,25 +570,39 @@
     var shouldContinue = safeOptions.shouldContinue || function alwaysContinue() {
       return true;
     };
-    var video;
-    var result;
+    var concurrency = normalizePlaylistConcurrency(safeOptions.concurrency);
+    var launchedAny = false;
 
     if (typeof fetchTranscript !== "function") {
       throw new Error("fetchTranscript is required");
     }
 
-    while (
-      safeState.status === "scanning" &&
-      safeState.queue.length > 0 &&
-      shouldContinue()
-    ) {
-      video = safeState.queue.shift();
+    function canStartNewWork() {
+      return (
+        safeState.status === "scanning" &&
+        safeState.queue.length > 0 &&
+        shouldContinue()
+      );
+    }
 
-      if (!video || safeState.processedVideoIds[video.videoId]) {
-        continue;
+    function claimNextVideo() {
+      while (safeState.queue.length > 0) {
+        var candidate = safeState.queue.shift();
+
+        if (!candidate || safeState.processedVideoIds[candidate.videoId]) {
+          continue;
+        }
+
+        delete safeState.queuedVideoIds[candidate.videoId];
+        return candidate;
       }
 
-      delete safeState.queuedVideoIds[video.videoId];
+      return null;
+    }
+
+    async function processVideo(video) {
+      var result;
+
       safeState.currentVideo = video;
       onStateChange();
 
@@ -590,20 +618,52 @@
       if (!shouldContinue() || safeState.status === "cancelled") {
         requeueUnprocessedPlaylistVideo(safeState, video);
         onStateChange();
-        return safeState;
+        return;
       }
 
       addPlaylistScanResult(safeState, video, result);
-      safeState.currentVideo = null;
       onStateChange();
+    }
 
-      if (safeState.queue.length > 0) {
-        await delay();
+    async function worker() {
+      while (canStartNewWork()) {
+        var video = claimNextVideo();
+
+        if (!video) {
+          return;
+        }
+
+        if (launchedAny) {
+          await delay();
+
+          if (safeState.status !== "scanning" || !shouldContinue()) {
+            requeueUnprocessedPlaylistVideo(safeState, video);
+            onStateChange();
+            return;
+          }
+        }
+
+        launchedAny = true;
+        await processVideo(video);
       }
     }
 
-    if (safeState.status === "scanning" && shouldContinue()) {
-      safeState.currentVideo = null;
+    var workerCount = Math.min(concurrency, Math.max(1, safeState.queue.length));
+    var workers = [];
+
+    for (var i = 0; i < workerCount; i += 1) {
+      workers.push(worker());
+    }
+
+    await Promise.all(workers);
+
+    safeState.currentVideo = null;
+
+    if (
+      safeState.status === "scanning" &&
+      safeState.queue.length === 0 &&
+      shouldContinue()
+    ) {
       safeState.status = "completed";
       onStateChange();
     }

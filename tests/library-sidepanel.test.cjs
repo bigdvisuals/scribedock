@@ -53,14 +53,61 @@ test("library saves are guarded behind the successful-download check", () => {
 });
 
 test("bulk ZIP exports record library saves for playlists and channels", () => {
+  // Each ZIP part is persisted before its rows are released. Awaiting these
+  // writes prevents a completed download from losing its channel/playlist card
+  // when the side panel closes.
   assert.match(
     sidePanelScript,
-    /recordBulkLibrarySaves\(successfulVideos, buildChannelParentRecord\(exportData\)/,
+    /await recordBulkLibrarySaves\(partVideos, channelParent, \{/,
   );
   assert.match(
     sidePanelScript,
-    /recordBulkLibrarySaves\(successfulVideos, buildPlaylistParentRecord\(exportData\)/,
+    /await recordBulkLibrarySaves\(partVideos, playlistParent, \{/,
   );
+  assert.doesNotMatch(sidePanelScript, /const videosForLibrary = \[\]/);
+});
+
+test("bulk saves commit the parent before child transcript batches", () => {
+  const start = sidePanelScript.indexOf("function recordBulkLibrarySaves(successes, parent, options)");
+  const end = sidePanelScript.indexOf("function buildPlaylistParentRecord(exportData)");
+  const body = sidePanelScript.slice(start, end);
+
+  assert.ok(start >= 0, "recordBulkLibrarySaves exists");
+  assert.ok(
+    body.indexOf("await store.saveTranscriptItem(\n            Object.assign({}, parent") <
+      body.indexOf("const records = safeSuccesses"),
+    "parent is durable before child batches begin"
+  );
+  assert.match(body, /const batchSize = 8;/);
+  assert.match(body, /await Promise\.all\(/);
+});
+
+test("library list views keep transcript bodies lazy and paginate large results", () => {
+  const loadStart = sidePanelScript.indexOf("function loadLibraryItems()");
+  const loadEnd = sidePanelScript.indexOf("function refreshLibraryAfterSave()");
+  const loadBody = sidePanelScript.slice(loadStart, loadEnd);
+  const renderStart = sidePanelScript.indexOf("function renderLibraryGrid()");
+  const renderBody = sidePanelScript.slice(renderStart, renderStart + 1800);
+
+  assert.match(loadBody, /getLibraryItemSummaries\(store\)/);
+  assert.doesNotMatch(loadBody, /store\.getAllItems\(\)/);
+  assert.match(sidePanelScript, /function loadFullLibraryItem\(item\)/);
+  assert.match(sidePanelScript, /const LIBRARY_PAGE_SIZE = 100;/);
+  assert.match(renderBody, /visible\.slice\(pageStart, pageStart \+ LIBRARY_PAGE_SIZE\)/);
+  assert.match(sidePanelHtml, /id="library-pagination"/);
+});
+
+test("missing legacy channel parents are restored only from channel download records", () => {
+  const start = sidePanelScript.indexOf("function restoreMissingChannelParents(items, store)");
+  const end = sidePanelScript.indexOf("function loadLibraryItems()");
+  const body = sidePanelScript.slice(start, end);
+
+  assert.ok(start >= 0, "legacy channel recovery exists");
+  assert.match(body, /download\.source === 'channel'/);
+  assert.match(body, /channelDownloadItemIds\[download\.itemId\] = true/);
+  assert.match(body, /buildRecoveredChannelItemId\(item\.channelName\)/);
+  assert.match(body, /store\.saveTranscriptItem\(cleanParent\)/);
+  assert.doesNotMatch(body, /source === 'single-video'/);
 });
 
 test("library saves include thumbnail and avatar metadata when available", () => {
@@ -147,6 +194,55 @@ test("library copy uses compact transcript status wording", () => {
   assert.doesNotMatch(sidePanelScript, /Download this transcript to add it to your Library/);
 });
 
+test("playlist and channel pages render source-level library status", () => {
+  assert.match(sidePanelScript, /function getSourceItemIdForMode\(mode\)/);
+  assert.match(sidePanelScript, /buildPlaylistItemId\(context\.playlistId/);
+  assert.match(sidePanelScript, /buildChannelItemId\(/);
+  assert.match(sidePanelScript, /function buildSourceLibraryStatusCopy\(/);
+  assert.match(sidePanelScript, /'Partial Library'/);
+  assert.match(sidePanelScript, /'Last downloaded ' \+ savedDate/);
+  assert.match(sidePanelScript, /maybeRefreshCollectionLibraryStatus\('channel'\)/);
+  assert.match(sidePanelScript, /maybeRefreshCollectionLibraryStatus\('playlist'\)/);
+});
+
+test("library status refresh is suppressed while a scan is in progress", () => {
+  // Regression guard for the mid-scan OOM crash: an active scan fires a
+  // state-change message per completed video, and each refresh reads the whole
+  // Library. maybeRefreshCollectionLibraryStatus must bail out for in-progress
+  // scan statuses so the large-Library read only happens once, on settle.
+  const start = sidePanelScript.indexOf("function maybeRefreshCollectionLibraryStatus(mode)");
+  const body = sidePanelScript.slice(start, start + 900);
+
+  assert.ok(start >= 0, "maybeRefreshCollectionLibraryStatus exists");
+  assert.match(sidePanelScript, /IN_PROGRESS_SCAN_STATUSES = \{ scanning: true, pausing: true, settling: true \}/);
+  assert.match(body, /if \(IN_PROGRESS_SCAN_STATUSES\[scanStatus\]\) \{\s*return;/);
+});
+
+test("collection status reads library metadata without transcript bodies", () => {
+  // The status/count paths use getAllItemSummaries so a large Library's
+  // transcript text is never hydrated into the side panel during a scan.
+  assert.match(sidePanelScript, /function getLibraryItemSummaries\(store\)/);
+  assert.match(sidePanelScript, /safeStore\.getAllItemSummaries\(\)/);
+  assert.match(sidePanelScript, /getLibraryItemSummaries\(store\)/);
+  assert.doesNotMatch(sidePanelScript, /store\.getAllItems\(\)\.catch\(\(\) => \[\]\),\s*\n\s*splitPromise/);
+});
+
+test("playlist and channel library badges refresh after library mutations", () => {
+  assert.match(sidePanelScript, /function refreshVisibleCollectionLibraryStatus\(\)/);
+  assert.match(sidePanelScript, /function resetCollectionLibraryStatusSignatures\(\)/);
+  assert.match(sidePanelScript, /resetCollectionLibraryStatusSignatures\(\);\s*loadLibraryItems\(\)/);
+  assert.match(sidePanelScript, /refreshVisibleCollectionLibraryStatus\(\)/);
+});
+
+test("channel parent records prefer a real UC channel id when available", () => {
+  const start = sidePanelScript.indexOf("function buildChannelParentRecord(exportData)");
+  const body = sidePanelScript.slice(start, start + 900);
+
+  assert.ok(start >= 0, "buildChannelParentRecord exists");
+  assert.match(body, /getChannelIdFromUrl\(safeData\.channelUrl\)/);
+  assert.match(body, /buildChannelItemId\(channelId, handle\)/);
+});
+
 test("library copy never claims videos are downloaded", () => {
   assert.doesNotMatch(sidePanelScript, /video downloaded/i);
   assert.doesNotMatch(sidePanelHtml, /video downloaded/i);
@@ -169,4 +265,94 @@ test("the library feature adds no new Chrome permissions", () => {
   });
 
   assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
+});
+
+// --- Channel grouping (clean Library) ------------------------------------
+
+test("bulk channel saves stamp children with a channel sourceType", () => {
+  // buildChildSourceFields is the switch that keeps channel videos out of the
+  // top-level grid.
+  assert.match(sidePanelScript, /function buildChildSourceFields\(parent\)/);
+  assert.match(sidePanelScript, /sourceType: 'channel'/);
+  assert.match(sidePanelScript, /channelItemId: safeParent\.id/);
+  // The parent record is threaded into the child builder.
+  assert.match(
+    sidePanelScript,
+    /buildChildItemFromBulkVideo\(video, format, parent\)/,
+  );
+});
+
+test("the top-level grid hides channel children unless searching", () => {
+  assert.match(sidePanelScript, /function buildChannelChildIndex\(\)/);
+  const start = sidePanelScript.indexOf("function getVisibleItems()");
+  const body = sidePanelScript.slice(start, start + 900);
+  // Channel children are filtered out of the source list when not searching.
+  assert.match(body, /buildChannelChildIndex\(\)/);
+  assert.match(body, /isSearching/);
+});
+
+test("channel migration infers children from the parent's childVideoIds", () => {
+  const start = sidePanelScript.indexOf("function buildChannelChildIndex()");
+  const body = sidePanelScript.slice(start, start + 1400);
+  assert.match(body, /item\.sourceType === 'channel'/);
+  assert.match(body, /item\.childVideoIds/);
+  assert.match(body, /buildVideoItemId/);
+});
+
+// --- Channel detail view -------------------------------------------------
+
+test("channel cards open a drill-in channel detail view", () => {
+  assert.match(sidePanelScript, /function openChannelDetail\(channelItemId\)/);
+  assert.match(sidePanelScript, /function renderChannelDetail\(channelItemId\)/);
+  // Clicking a channel card (and its Open button) opens the detail view.
+  assert.match(sidePanelScript, /openChannelDetail\(item\.id\)/);
+});
+
+test("deleting one channel video does not delete the whole channel", () => {
+  assert.match(sidePanelScript, /function removeVideoFromChannel\(item, channel\)/);
+  const start = sidePanelScript.indexOf("function deleteChannel(channel, children)");
+  const body = sidePanelScript.slice(start, start + 900);
+  // Deleting a channel confirms and only then removes the group + its children.
+  assert.match(body, /window\.confirm/);
+  assert.match(body, /channel\.id/);
+});
+
+// --- Collections as folders ----------------------------------------------
+
+test("the Library renders a Collections section with an empty state", () => {
+  assert.match(sidePanelScript, /function renderCollectionsSection\(\)/);
+  assert.match(sidePanelHtml, /id="library-collections-section"/);
+  assert.match(sidePanelHtml, /id="library-collections-create"/);
+  assert.match(
+    sidePanelHtml,
+    /No collections yet\. Create folders to organize/,
+  );
+});
+
+test("collection detail view lists members and can export the folder", () => {
+  assert.match(sidePanelScript, /function openCollectionDetail\(collectionId\)/);
+  assert.match(sidePanelScript, /function renderCollectionDetail\(collectionId\)/);
+  assert.match(sidePanelScript, /function exportItemsAsZip\(items, baseName\)/);
+});
+
+test("deleting a collection keeps the saved transcripts", () => {
+  const start = sidePanelScript.indexOf("function confirmDeleteCollection(collection)");
+  const body = sidePanelScript.slice(start, start + 700);
+  // The confirm copy promises transcripts stay, and we only call deleteCollection
+  // (which removes join rows, never the items themselves).
+  assert.match(body, /saved transcripts stay in your Library/);
+  assert.match(body, /organizer\.deleteCollection\(collection\.id\)/);
+});
+
+test("every card type can be added to a collection", () => {
+  assert.match(
+    sidePanelScript,
+    /createActionButton\('Add to collection', \(\) => promptMoveToCollection\(\[item\.id\]\)\)/,
+  );
+});
+
+test("the collections and group-detail styles are defined", () => {
+  assert.match(sidePanelCss, /\.library-collection-card/);
+  assert.match(sidePanelCss, /\.library-group-row/);
+  assert.match(sidePanelCss, /\.library-group-toolbar/);
 });

@@ -1,0 +1,8 @@
+# Generated graph output should never become graph input.
+graphify-out/
+
+# Local assistant settings are not part of the extension architecture.
+.claude/
+
+# Third-party minified release code obscures ScribeDock's own relationships.
+src/vendor/

@@ -41,6 +41,20 @@ test("classifies channel URL shapes as channel mode", () => {
   assert.equal(pageSupport.isSupportedYouTubeChannelUrl("https://www.youtube.com/channel/UC123456"), true);
   assert.equal(pageSupport.isSupportedYouTubeChannelUrl("https://www.youtube.com/user/clearvaluetax"), true);
   assert.equal(pageSupport.getChannelHandleFromUrl("https://www.youtube.com/@humphrey/videos"), "humphrey");
+  assert.equal(
+    pageSupport.getChannelIdFromUrl("https://www.youtube.com/channel/UC1234567890123456789012"),
+    "UC1234567890123456789012"
+  );
+  assert.deepEqual(
+    pageSupport.getPageContextFromUrl("https://www.youtube.com/channel/UC1234567890123456789012"),
+    {
+      mode: "CHANNEL_MODE",
+      isYouTubePage: true,
+      channelTab: "videos",
+      channelHandle: "uc1234567890123456789012",
+      channelId: "UC1234567890123456789012"
+    }
+  );
 });
 
 test("classifies playlist URL shapes as playlist mode before plain video mode", () => {

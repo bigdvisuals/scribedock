@@ -407,6 +407,25 @@
     });
   }
 
+  function normalizeConcurrency(value) {
+    var parsed = Math.floor(Number(value));
+
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return 1;
+    }
+
+    // Cap at a conservative ceiling so a caller can never accidentally hammer
+    // YouTube hard enough to trip rate limiting (which would surface as extra
+    // "no transcript" failures).
+    return Math.min(parsed, 6);
+  }
+
+  // Drives the scan queue with a bounded pool of workers so several transcript
+  // fetches run at once instead of strictly one-at-a-time. This is a throughput
+  // change only: every video still runs through the exact same fetchTranscript
+  // path, so transcript quality is untouched. Pause/cancel semantics are
+  // preserved: pausing lets the in-flight fetches finish and leaves the rest of
+  // the queue untouched, and cancelling stops starting new work immediately.
   async function runChannelScanQueue(state, options) {
     var safeState = state || createChannelScanState();
     var safeOptions = options || {};
@@ -418,25 +437,44 @@
     var shouldContinue = safeOptions.shouldContinue || function alwaysContinue() {
       return true;
     };
-    var video;
-    var result;
+    var concurrency = normalizeConcurrency(safeOptions.concurrency);
+    var inFlight = 0;
+    var launchedAny = false;
 
     if (typeof fetchTranscript !== "function") {
       throw new Error("fetchTranscript is required");
     }
 
-    while (
-      safeState.status === "scanning" &&
-      safeState.queue.length > 0 &&
-      shouldContinue()
-    ) {
-      video = safeState.queue.shift();
+    // A worker may start a new video only while the scan is actively running,
+    // the caller still wants us here, and there is work left to do.
+    function canStartNewWork() {
+      return (
+        safeState.status === "scanning" &&
+        safeState.queue.length > 0 &&
+        shouldContinue()
+      );
+    }
 
-      if (!video || safeState.processedVideoIds[video.videoId]) {
-        continue;
+    function claimNextVideo() {
+      while (safeState.queue.length > 0) {
+        var candidate = safeState.queue.shift();
+
+        if (!candidate || safeState.processedVideoIds[candidate.videoId]) {
+          continue;
+        }
+
+        delete safeState.queuedVideoIds[candidate.videoId];
+        return candidate;
       }
 
-      delete safeState.queuedVideoIds[video.videoId];
+      return null;
+    }
+
+    async function processVideo(video) {
+      var result;
+
+      // currentVideo tracks the most recently started fetch so the panel has
+      // something to display; with a pool it is the latest, not the only, item.
       safeState.currentVideo = video;
       onStateChange();
 
@@ -449,33 +487,82 @@
         };
       }
 
+      // Discard the result if the caller navigated away or cancelled while the
+      // fetch was in flight, matching the original serial behavior.
       if (!shouldContinue() || safeState.status === "cancelled") {
-        return safeState;
+        return;
       }
 
       addChannelScanResult(safeState, video, result);
-      safeState.currentVideo = null;
-
-      if (safeState.status === "pausing") {
-        safeState.status = "paused";
-        onStateChange();
-        return safeState;
-      }
-
       onStateChange();
+    }
 
-      if (safeState.queue.length > 0) {
-        await delay();
+    async function worker() {
+      while (canStartNewWork()) {
+        var video = claimNextVideo();
+
+        if (!video) {
+          return;
+        }
+
+        // Stagger the *start* of each fetch so a pool of workers does not fire
+        // all of its requests on the exact same tick.
+        if (launchedAny) {
+          await delay();
+
+          if (!canStartNewWork() && safeState.processedVideoIds[video.videoId]) {
+            // Nothing to do; fall through to the guard below.
+          }
+
+          // If we were paused/cancelled during the stagger, requeue this video
+          // so pause leaves the remaining queue untouched.
+          if (safeState.status !== "scanning" || !shouldContinue()) {
+            safeState.queue.unshift(video);
+            safeState.queuedVideoIds[video.videoId] = true;
+            return;
+          }
+        }
+
+        launchedAny = true;
+        inFlight += 1;
+
+        try {
+          await processVideo(video);
+        } finally {
+          inFlight -= 1;
+        }
       }
     }
 
+    var workerCount = Math.min(concurrency, Math.max(1, safeState.queue.length));
+    var workers = [];
+
+    for (var i = 0; i < workerCount; i += 1) {
+      workers.push(worker());
+    }
+
+    await Promise.all(workers);
+
+    safeState.currentVideo = null;
+
+    if (safeState.status === "cancelled") {
+      return safeState;
+    }
+
     if (safeState.status === "pausing") {
-      safeState.currentVideo = null;
       safeState.status = "paused";
       onStateChange();
-    } else if (safeState.status === "scanning" && shouldContinue()) {
-      safeState.currentVideo = null;
+    } else if (
+      safeState.status === "scanning" &&
+      safeState.queue.length === 0 &&
+      inFlight === 0 &&
+      shouldContinue()
+    ) {
       safeState.status = "completed";
+      onStateChange();
+    } else if (safeState.status === "scanning") {
+      // Stopped early (shouldContinue went false). Leave status as-is so a
+      // later resume/rescan can pick up the remaining queue.
       onStateChange();
     }
 

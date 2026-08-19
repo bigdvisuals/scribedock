@@ -477,6 +477,34 @@ test("does not try every translated language before native transcript fallback",
   );
 });
 
+test("keeps a selected translated non-English track as the first fallback attempt", () => {
+  const selectedTrack = {
+    baseUrl: "https://www.youtube.com/api/timedtext?v=abc&lang=hi",
+    languageCode: "es",
+    kind: "translated",
+    isTranslated: true,
+    sourceLanguageCode: "hi",
+    translationLanguageCode: "es"
+  };
+  const orderedTracks = transcript.getFallbackTrackSequence(selectedTrack, [
+    {
+      baseUrl: "https://www.youtube.com/api/timedtext?v=abc&lang=hi",
+      languageCode: "en",
+      kind: "translated",
+      isTranslated: true,
+      sourceLanguageCode: "hi",
+      translationLanguageCode: "en"
+    },
+    selectedTrack
+  ]);
+
+  assert.equal(orderedTracks[0], selectedTrack);
+  assert.deepEqual(
+    orderedTracks.map((track) => track.translationLanguageCode || track.languageCode),
+    ["es", "en"]
+  );
+});
+
 test("adds one English translated track when a non-English track supports English translation", () => {
   const result = transcript.createAvailabilityResultFromPlayerResponse({
     captions: {
@@ -843,7 +871,7 @@ test("timedtext transcript loading succeeds before native or Android fallbacks r
   assert.equal(calls.length, 1);
 });
 
-test("does not fetch another detected track when the selected track has no readable rows", async () => {
+test("tries another detected track when the selected track has no readable rows", async () => {
   const requestedUrls = [];
   const result = await transcript.fetchTranscriptRowsWithFallbacks({
     videoId: "dQw4w9WgXcQ",
@@ -876,9 +904,11 @@ test("does not fetch another detected track when the selected track has no reada
     }
   });
 
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
+  assert.equal(result.rows[0].text, "Spanish manual worked");
+  assert.equal(result.track.languageCode, "es");
   assert.ok(requestedUrls.some((url) => url.indexOf("lang=en") !== -1));
-  assert.ok(requestedUrls.every((url) => url.indexOf("lang=es") === -1));
+  assert.ok(requestedUrls.some((url) => url.indexOf("lang=es") !== -1));
 });
 
 test("native transcript fallback runs only after timedtext and Android player fail", async () => {
@@ -1560,7 +1590,7 @@ test("throws a clear error when a fetched caption track has no readable rows", a
         text: async () => "<transcript></transcript>"
       })
     ),
-    /YouTube returned an empty transcript for this caption track\./
+    /Could not load this caption track\./
   );
 });
 
@@ -1578,6 +1608,6 @@ test("reports a clear reason when caption responses are empty", async () => {
   });
 
   assert.equal(result.ok, false);
-  assert.equal(result.reasonCode, "empty-transcript-response");
-  assert.equal(result.reason, "YouTube returned an empty transcript for this caption track.");
+  assert.equal(result.reasonCode, "caption-tracks-failed");
+  assert.equal(result.reason, "ScribeDock found captions, but could not load any available caption track.");
 });

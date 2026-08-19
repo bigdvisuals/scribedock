@@ -401,6 +401,17 @@
       </div>
 
       <div class="library-body" id="library-body">
+        <section class="library-collections" id="library-collections-section" aria-label="Collections" hidden>
+          <div class="library-collections-head">
+            <h3 class="library-collections-title">Collections</h3>
+            <button id="library-collections-create" class="library-card-btn" type="button">+ New collection</button>
+          </div>
+          <div class="library-collections-grid" id="library-collections-grid" role="list"></div>
+          <div class="library-collections-empty" id="library-collections-empty" hidden>
+            No collections yet. Create folders to organize videos, playlists, and channels by project, topic, or research goal.
+          </div>
+        </section>
+
         <div class="library-empty" id="library-empty" hidden>
           <div class="library-empty-icon" aria-hidden="true">&#9673;</div>
           <div class="library-empty-title">Your Library is empty</div>
@@ -410,6 +421,11 @@
         </div>
 
         <div class="library-grid" id="library-grid" role="list" aria-label="Saved transcripts"></div>
+        <nav class="library-pagination" id="library-pagination" aria-label="Library pages" hidden>
+          <button id="library-page-prev" class="library-page-btn" type="button">Previous</button>
+          <span id="library-page-info" class="library-page-info" aria-live="polite"></span>
+          <button id="library-page-next" class="library-page-btn" type="button">Next</button>
+        </nav>
       </div>
 
       <div class="library-maintenance" aria-label="Library data actions">

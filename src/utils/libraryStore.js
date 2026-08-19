@@ -24,6 +24,25 @@
     return isPlainObject(record) ? JSON.parse(JSON.stringify(record)) : record;
   }
 
+  // Library list/count views only need metadata. Copy fields one-by-one so a
+  // summary never retains a reference to a large transcript body while the
+  // next IndexedDB cursor result is read.
+  function createItemSummary(record) {
+    var summary = {};
+
+    if (!record || typeof record !== "object") {
+      return record;
+    }
+
+    Object.keys(record).forEach(function copySummaryField(key) {
+      if (key !== "transcriptText" && key !== "rows") {
+        summary[key] = record[key];
+      }
+    });
+
+    return summary;
+  }
+
   // A key generator for join/download rows that do not carry a natural id.
   var autoIdCounter = 0;
 
@@ -63,6 +82,15 @@
         return Promise.resolve(
           Object.keys(store).map(function readValue(key) {
             return cloneRecord(store[key]);
+          })
+        );
+      },
+      getAllSummaries: function getAllSummaries(storeName) {
+        var store = ensureStore(storeName);
+
+        return Promise.resolve(
+          Object.keys(store).map(function readSummary(key) {
+            return createItemSummary(store[key]);
           })
         );
       },
@@ -239,6 +267,28 @@
           return requestToPromise(store.getAll());
         });
       },
+      // A cursor materializes one record at a time. That keeps the complete set
+      // of transcript bodies out of memory while still returning every item's
+      // searchable/sortable metadata to the Library UI.
+      getAllSummaries: function getAllSummaries(storeName) {
+        return runTransaction(storeName, "readonly", function readSummaries(store) {
+          var summaries = [];
+          var request = store.openCursor();
+
+          request.onsuccess = function handleCursor(event) {
+            var cursor = event.target.result;
+
+            if (!cursor) {
+              return;
+            }
+
+            summaries.push(createItemSummary(cursor.value));
+            cursor.continue();
+          };
+
+          return summaries;
+        });
+      },
       get: function get(storeName, id) {
         return openDatabase().then(function withDb(db) {
           var transaction = db.transaction(storeName, "readonly");
@@ -411,6 +461,21 @@
       return adapter.getAll("libraryItems");
     }
 
+    // Returns every library item WITHOUT its transcript text so callers that
+    // only need metadata (source counts, saved-video ids, "In Library" status)
+    // never hold the whole Library's transcript bodies in memory at once. The
+    // heavy channel/playlist status refreshes use this; on a large Library the
+    // full read used to spike memory hard enough to crash the side panel.
+    function getAllItemSummaries() {
+      var reader = typeof adapter.getAllSummaries === "function"
+        ? adapter.getAllSummaries("libraryItems")
+        : adapter.getAll("libraryItems");
+
+      return reader.then(function stripBodies(rows) {
+        return (Array.isArray(rows) ? rows : []).map(createItemSummary);
+      });
+    }
+
     function getDownloadsForItem(itemId) {
       return adapter.getAll("downloads").then(function filterRows(rows) {
         return (Array.isArray(rows) ? rows : []).filter(function matchItem(row) {
@@ -473,6 +538,7 @@
       recordDownload: recordDownload,
       getItem: getItem,
       getAllItems: getAllItems,
+      getAllItemSummaries: getAllItemSummaries,
       getDownloadsForItem: getDownloadsForItem,
       deleteItem: deleteItem,
       setFavorite: setFavorite,

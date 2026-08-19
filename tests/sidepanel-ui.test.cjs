@@ -480,6 +480,71 @@ test("side panel keeps search rendering stable between state refreshes", () => {
   );
 });
 
+test("background refreshes preserve an already-loaded transcript instead of showing Retry", () => {
+  const preserveStart = sidePanelScript.indexOf("function canPreserveLoadedTranscript(loadContext)");
+  const preserveBody = sidePanelScript.slice(preserveStart, preserveStart + 700);
+  const loadStart = sidePanelScript.indexOf("async function loadTranscriptStateInner(options = {})");
+  const loadBody = sidePanelScript.slice(loadStart, loadStart + 6500);
+  const scheduleStart = sidePanelScript.indexOf("function scheduleStateRefresh(loadId, loadContext, refreshOptions = {})");
+  const scheduleBody = sidePanelScript.slice(scheduleStart, scheduleStart + 1400);
+
+  assert.ok(preserveStart >= 0, "loaded transcript preservation guard exists");
+  assert.match(preserveBody, /sidePanelState\.status === 'loaded'/);
+  assert.match(preserveBody, /sidePanelState\.rows\.length > 0/);
+  assert.match(loadBody, /options\.preserveState && canPreserveLoadedTranscript\(loadContext\)/);
+  assert.match(scheduleBody, /if \(canPreserveLoadedTranscript\(loadContext\)\) \{\s*return;/);
+});
+
+test("side panel extends the loading deadline while the content script reports progress", () => {
+  assert.match(sidePanelScript, /const MAX_ACTIVE_LOADING_MS = 40000;/);
+  assert.match(
+    sidePanelScript,
+    /refreshOptions\.contentAlive \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS/,
+  );
+  // Every progressing content-script status must use the extended deadline.
+  assert.match(
+    sidePanelScript,
+    /state\.status === 'loading' \|\| state\.status === 'checking' \|\| !state\.status\) \{\s*scheduleStateRefresh\(loadId, loadContext, \{ contentAlive: true \}\);/,
+  );
+  assert.match(
+    sidePanelScript,
+    /'Loading transcript\.\.\.' : 'Checking\.\.\.';\s*showState\('loading'\);\s*scheduleStateRefresh\(loadId, loadContext, \{ contentAlive: true \}\);/,
+  );
+});
+
+test("side panel retries transient connection misses instead of failing instantly", () => {
+  // A null GET_TRANSCRIPT_STATE response on a fresh load schedules a retry.
+  assert.match(
+    sidePanelScript,
+    /elements\.status\.textContent = 'Connecting to the YouTube page\.\.\.';\s*showState\('loading'\);\s*scheduleStateRefresh\(loadId, loadContext, \{\s*failureMessage: 'Could not connect to YouTube page\. Please refresh\.'/,
+  );
+  // Channel and playlist context misses retry as well.
+  assert.match(
+    sidePanelScript,
+    /failureMessage: 'Could not connect to this YouTube channel page\. Please refresh\.'/,
+  );
+  assert.match(
+    sidePanelScript,
+    /failureMessage: 'Could not connect to this YouTube playlist page\. Please refresh\.'/,
+  );
+});
+
+test("side panel tab messages cannot hang forever on a silent port", () => {
+  assert.match(sidePanelScript, /const TAB_MESSAGE_TIMEOUT_MS = 10000;/);
+  const sendStart = sidePanelScript.indexOf("function sendMessageToTab(message, tabId = currentTabId, timeoutMs = TAB_MESSAGE_TIMEOUT_MS)");
+  const sendBody = sidePanelScript.slice(sendStart, sendStart + 1400);
+
+  assert.ok(sendStart >= 0, "sendMessageToTab exists");
+  assert.match(sendBody, /setTimeout\(\(\) => settle\(null\), timeoutMs\)/);
+  assert.match(sendBody, /clearTimeout\(timeoutId\)/);
+  // ZIP part paging uses the extended timeout and fails loudly on a lost part.
+  assert.match(sidePanelScript, /const ZIP_PART_MESSAGE_TIMEOUT_MS = 60000;/);
+  assert.match(
+    sidePanelScript,
+    /Lost connection to the YouTube tab while collecting transcripts\. Please try again\./,
+  );
+});
+
 test("side panel keeps zero-duration transcript rows highlightable", () => {
   assert.match(sidePanelScript, /function getRowEndSeconds/);
   assert.match(

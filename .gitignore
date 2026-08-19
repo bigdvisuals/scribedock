@@ -16,6 +16,7 @@ dist/
 .parcel-cache/
 .playwright-mcp/
 coverage/
+graphify-out/
 playwright-report/
 test-results/
 tmp/

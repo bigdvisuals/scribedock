@@ -1,3 +1,35 @@
+// Forward uncaught side-panel errors to the background debug log (a rolling
+// buffer in chrome.storage.local) so crashes leave an inspectable trace. Only
+// error text is logged - never transcript content or other user data.
+function reportSidePanelError(source, message) {
+  try {
+    chrome.runtime.sendMessage(
+      {
+        type: 'LOG_DEBUG_EVENT',
+        source,
+        message: String(message || '').slice(0, 1000)
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+  } catch (error) {
+    // Logging must never throw into the page.
+  }
+}
+
+window.addEventListener('error', (event) => {
+  reportSidePanelError('sidepanel:error', event && event.message ? event.message : 'Unknown error');
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event && event.reason;
+  reportSidePanelError(
+    'sidepanel:unhandledrejection',
+    reason && reason.message ? reason.message : String(reason)
+  );
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   const CONTENT_SCRIPT_FILES = [
     'src/utils/youtube.js',
@@ -114,6 +146,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let pollInterval = null;
   let activeStartSeconds = -1;
   let stateRefreshTimer = null;
+  let loadingWatchdogTimer = null;
   let loadStartedAt = 0;
   let activeLoadId = 0;
   let lastRenderedSignature = '';
@@ -160,6 +193,20 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   const STATE_REFRESH_INTERVAL_MS = 250;
   const MAX_LOADING_MS = 15000;
+  // Upper bound when the content script is alive and reporting a bounded
+  // "checking"/"loading" status. Its own pipeline can legitimately take up to
+  // ~23s on an uncached video (8s availability check + 15s transcript pipeline
+  // with per-request 8s timeouts), so the panel must not give up at 15s while
+  // the content script is still working and will report a definitive result.
+  const MAX_ACTIVE_LOADING_MS = 40000;
+  // Longest a single tab message may wait for a reply. Content-script
+  // handlers answer within ~1s (state responses wait at most 650ms + 150ms
+  // internally); 10s covers slow machines without letting a dead port hang
+  // the panel's load loop.
+  const TAB_MESSAGE_TIMEOUT_MS = 10000;
+  // ZIP export parts serialize up to 100 full transcripts per message and can
+  // legitimately take longer than ordinary state requests.
+  const ZIP_PART_MESSAGE_TIMEOUT_MS = 60000;
   const TRANSCRIPT_SYNC_OFFSET_SECONDS = 0.35;
   const MANUAL_SEEK_LOCK_MS = 700;
   const SUPPORT_URL = 'https://ko-fi.com/scribedock';
@@ -442,7 +489,33 @@ document.addEventListener('DOMContentLoaded', () => {
       });
   }
 
-  function buildChildItemFromBulkVideo(video, format) {
+  // Derives the grouping fields that keep a bulk-scanned child video out of the
+  // top-level grid and linked to its parent playlist/channel. sourceType is the
+  // switch the grid uses to hide channel children; playlists still show at the
+  // top level, so their children stay sourceType "manual" but carry a
+  // playlistItemId so a playlist detail view can find them.
+  function buildChildSourceFields(parent) {
+    const safeParent = parent || {};
+
+    if (safeParent.type === 'channel') {
+      return {
+        sourceType: 'channel',
+        channelItemId: safeParent.id || '',
+        channelName: safeParent.title || ''
+      };
+    }
+
+    if (safeParent.type === 'playlist') {
+      return {
+        sourceType: 'playlist',
+        playlistItemId: safeParent.id || ''
+      };
+    }
+
+    return { sourceType: 'manual' };
+  }
+
+  function buildChildItemFromBulkVideo(video, format, parent) {
     const identity = window.YTTranscriptLibraryIdentity;
     const safeVideo = video || {};
     const url =
@@ -471,20 +544,25 @@ document.addEventListener('DOMContentLoaded', () => {
       return null;
     }
 
-    return {
-      id: itemId,
-      type: isShort ? 'short' : 'video',
-      videoId: safeVideo.videoId || '',
-      url,
-      title: safeVideo.title || '',
-      channelName: safeVideo.channelName || '',
-      languageLabel: safeVideo.transcriptLanguage || '',
-      thumbnailUrl: safeVideo.thumbnailUrl || buildYouTubeThumbnailUrl(safeVideo.videoId),
-      transcriptText,
-      transcriptLength: transcriptText.length,
-      formatsAvailable: [String(format || 'txt').toLowerCase()],
-      sourcePageType: isShort ? 'short' : 'video'
-    };
+    const sourceFields = buildChildSourceFields(parent);
+
+    return Object.assign(
+      {
+        id: itemId,
+        type: isShort ? 'short' : 'video',
+        videoId: safeVideo.videoId || '',
+        url,
+        title: safeVideo.title || '',
+        channelName: safeVideo.channelName || (parent && parent.type === 'channel' ? parent.title : '') || '',
+        languageLabel: safeVideo.transcriptLanguage || '',
+        thumbnailUrl: safeVideo.thumbnailUrl || buildYouTubeThumbnailUrl(safeVideo.videoId),
+        transcriptText,
+        transcriptLength: transcriptText.length,
+        formatsAvailable: [String(format || 'txt').toLowerCase()],
+        sourcePageType: isShort ? 'short' : 'video'
+      },
+      sourceFields
+    );
   }
 
   // Records each successfully-scanned child transcript and updates the parent
@@ -494,59 +572,89 @@ document.addEventListener('DOMContentLoaded', () => {
     const safeOptions = options || {};
     const format = String(safeOptions.format || 'txt').toLowerCase();
     const safeSuccesses = Array.isArray(successes) ? successes : [];
+    const parentVideoIds = (Array.isArray(safeOptions.parentVideoIds)
+      ? safeOptions.parentVideoIds
+      : safeSuccesses.map((video) => (video && video.videoId ? video.videoId : ''))
+    ).filter(Boolean);
 
-    if (!store || safeSuccesses.length === 0) {
+    if (!store || (safeSuccesses.length === 0 && !(parent && parent.id))) {
       return Promise.resolve();
     }
 
-    libraryReady = libraryReady.catch(() => {});
+    const operation = libraryReady
+      .catch(() => {})
+      .then(async () => {
+        // Commit the parent before its children. A completed ZIP therefore
+        // always gets a channel/playlist card even if the panel closes while a
+        // very large set of child transcripts is still being persisted.
+        if (parent && parent.id) {
+          const existingParent = await store.getItem(parent.id);
+          const knownIds = [];
+          const seenIds = {};
 
-    safeSuccesses.forEach((video) => {
-      const record = buildChildItemFromBulkVideo(video, format);
+          [
+            existingParent && existingParent.childVideoIds,
+            existingParent && existingParent.knownVideoIds,
+            parentVideoIds
+          ].forEach((ids) => {
+            (Array.isArray(ids) ? ids : []).forEach((videoId) => {
+              if (videoId && !seenIds[videoId]) {
+                seenIds[videoId] = true;
+                knownIds.push(videoId);
+              }
+            });
+          });
 
-      if (!record) {
-        return;
-      }
-
-      libraryReady = libraryReady
-        .then(() => store.saveTranscriptItem(record))
-        .then(() =>
-          store.recordDownload({
-            itemId: record.id,
-            format,
-            filename: video && video.filename ? video.filename : '',
-            source: safeOptions.source || 'bulk'
-          })
-        )
-        .catch(() => {});
-    });
-
-    if (parent && parent.id) {
-      const savedVideoIds = safeSuccesses
-        .map((video) => (video && video.videoId ? video.videoId : ''))
-        .filter(Boolean);
-
-      libraryReady = libraryReady
-        .then(() =>
-          store.saveTranscriptItem(
+          await store.saveTranscriptItem(
             Object.assign({}, parent, {
-              savedVideoCount: savedVideoIds.length,
-              childVideoIds: savedVideoIds,
-              knownVideoIds: savedVideoIds,
+              savedVideoCount: knownIds.length,
+              childVideoIds: knownIds,
+              knownVideoIds: knownIds,
               lastScannedAt: new Date().toISOString()
             })
-          )
-        )
-        .catch(() => {});
-    }
+          );
+        }
 
-    libraryReady = libraryReady
-      .then(() => {
+        const records = safeSuccesses
+          .map((video) => ({ video, record: buildChildItemFromBulkVideo(video, format, parent) }))
+          .filter((entry) => entry.record);
+        const batchSize = 8;
+
+        // A small bounded batch is substantially faster than one transaction at
+        // a time without opening hundreds of IndexedDB transactions together.
+        for (let offset = 0; offset < records.length; offset += batchSize) {
+          const batch = records.slice(offset, offset + batchSize);
+
+          await Promise.all(
+            batch.map(async (entry) => {
+              await store.saveTranscriptItem(entry.record);
+              await store.recordDownload({
+                itemId: entry.record.id,
+                format,
+                filename: entry.video && entry.video.filename ? entry.video.filename : '',
+                source: safeOptions.source || 'bulk'
+              });
+            })
+          );
+        }
+      });
+
+    const completion = operation.then(() => {
+      if (safeOptions.refresh !== false) {
         refreshLibraryAfterSave();
-      })
-      .catch(() => {});
+      }
+    });
 
-    return libraryReady;
+    // Keep later Library mutations usable after a failed persistence attempt,
+    // but return the original rejection to the download flow so it can report it.
+    libraryReady = completion.catch((error) => {
+      reportSidePanelError(
+        'sidepanel:library-bulk-save',
+        error && error.message ? error.message : 'Bulk Library save failed'
+      );
+    });
+
+    return completion;
   }
 
   function buildPlaylistParentRecord(exportData) {
@@ -578,13 +686,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const identity = window.YTTranscriptLibraryIdentity;
     const pageSupport = window.YTTranscriptPageSupport;
     const safeData = exportData || {};
+    const channelId =
+      safeData.channelId ||
+      (pageSupport && typeof pageSupport.getChannelIdFromUrl === 'function'
+        ? pageSupport.getChannelIdFromUrl(safeData.channelUrl)
+        : '');
     const handle =
       pageSupport && typeof pageSupport.getChannelHandleFromUrl === 'function'
         ? pageSupport.getChannelHandleFromUrl(safeData.channelUrl)
         : '';
     const parentId =
       identity && typeof identity.buildChannelItemId === 'function'
-        ? identity.buildChannelItemId(safeData.channelId || '', handle)
+        ? identity.buildChannelItemId(channelId, handle)
         : '';
 
     if (!parentId) {
@@ -758,6 +871,34 @@ document.addEventListener('DOMContentLoaded', () => {
   function showState(stateName) {
     sidePanelState.status = stateName;
 
+    // Watchdog: the panel must never sit on "loading" indefinitely. If the
+    // state-refresh retry loop stalls for any reason (a stale early-return, a
+    // dropped message), force a visible error after MAX_LOADING_MS so the user
+    // can recover instead of staring at a frozen spinner.
+    if (loadingWatchdogTimer) {
+      clearTimeout(loadingWatchdogTimer);
+      loadingWatchdogTimer = null;
+    }
+
+    if (stateName === 'loading') {
+      loadingWatchdogTimer = setTimeout(() => {
+        loadingWatchdogTimer = null;
+
+        if (sidePanelState.status !== 'loading') {
+          return;
+        }
+
+        clearStateRefreshTimer();
+
+        if (elements.errorMessage) {
+          elements.errorMessage.textContent =
+            'Transcript loading timed out. Try reloading the YouTube tab.';
+        }
+
+        showState('error');
+      }, MAX_LOADING_MS);
+    }
+
     if (stateName !== 'loaded' && pollInterval) {
       clearInterval(pollInterval);
       pollInterval = null;
@@ -836,6 +977,18 @@ document.addEventListener('DOMContentLoaded', () => {
       clearTimeout(stateRefreshTimer);
       stateRefreshTimer = null;
     }
+  }
+
+  function canPreserveLoadedTranscript(loadContext) {
+    const context = loadContext || {};
+
+    return (
+      sidePanelState.status === 'loaded' &&
+      Array.isArray(sidePanelState.rows) &&
+      sidePanelState.rows.length > 0 &&
+      (!context.videoId || context.videoId === sidePanelState.videoId) &&
+      (!context.tabId || context.tabId === currentTabId)
+    );
   }
 
   function resetVideoReaderState(videoId) {
@@ -952,11 +1105,25 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function scheduleStateRefresh(loadId, loadContext) {
+  function scheduleStateRefresh(loadId, loadContext, refreshOptions = {}) {
     clearStateRefreshTimer();
 
-    if (Date.now() - loadStartedAt >= MAX_LOADING_MS) {
-      elements.errorMessage.textContent = 'Transcript loading timed out. Try reloading the YouTube tab.';
+    // While the content script answers with a progressing status its own
+    // bounded timeouts guarantee a final "loaded"/"error"/"unavailable"
+    // report, so allow the longer deadline. The short deadline only applies
+    // when the page is unreachable (no responses at all).
+    const deadlineMs = refreshOptions.contentAlive ? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS;
+
+    if (Date.now() - loadStartedAt >= deadlineMs) {
+      // A background YouTube lifecycle event must not replace a transcript the
+      // user is already reading with a false Retry screen. If refreshes cannot
+      // reconnect, keep the last known-good rows and stop the retry loop.
+      if (canPreserveLoadedTranscript(loadContext)) {
+        return;
+      }
+
+      elements.errorMessage.textContent = refreshOptions.failureMessage ||
+        'Transcript loading timed out. Try reloading the YouTube tab.';
       showState('error');
       return;
     }
@@ -1497,6 +1664,19 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    if (urlContext.mode === 'CHANNEL_MODE') {
+      // Channel pages must never sit on the single-video "Loading transcript"
+      // screen; show the channel scan shell immediately while the page context
+      // is fetched.
+      clearStateRefreshTimer();
+      resetVideoReaderState(null);
+      renderLanguageControl([], -1, 'auto', '');
+      renderChannelMode(buildLoadingChannelContext(tab, urlContext), null);
+      showState('channel');
+      loadTranscriptState({ preserveState: true, expectedTabId: tab.id });
+      return;
+    }
+
     renderCurrentPageLoading();
     loadTranscriptState({ expectedTabId: tab.id });
   }
@@ -1528,11 +1708,33 @@ document.addEventListener('DOMContentLoaded', () => {
     return '';
   }
 
+  function getChannelIdFromUrl(urlValue) {
+    const pageSupport = window.YTTranscriptPageSupport;
+
+    if (pageSupport && typeof pageSupport.getChannelIdFromUrl === 'function') {
+      return pageSupport.getChannelIdFromUrl(urlValue);
+    }
+
+    try {
+      const pathParts = new URL(urlValue).pathname.split('/').filter(Boolean);
+      const candidate = pathParts[0] === 'channel' && pathParts[1]
+        ? decodeURIComponent(pathParts[1])
+        : '';
+
+      return /^UC[a-zA-Z0-9_-]{22}$/.test(candidate) ? candidate : '';
+    } catch (error) {}
+
+    return '';
+  }
+
   function buildLoadingChannelContext(tab, urlContext) {
     return {
       mode: 'CHANNEL_MODE',
       isYouTubePage: true,
       currentUrl: tab && tab.url ? tab.url : '',
+      channelIdFromUrl:
+        (urlContext && urlContext.channelId) ||
+        (tab && tab.url ? getChannelIdFromUrl(tab.url) : ''),
       channelHandleFromUrl:
         (urlContext && urlContext.channelHandle) ||
         (tab && tab.url ? getChannelHandleFromUrl(tab.url) : ''),
@@ -1582,16 +1784,38 @@ document.addEventListener('DOMContentLoaded', () => {
     return normalizeContextUrl(scanState.channelUrl) === normalizeContextUrl(tab && tab.url);
   }
 
-  function sendMessageToTab(message, tabId = currentTabId) {
+  function sendMessageToTab(message, tabId = currentTabId, timeoutMs = TAB_MESSAGE_TIMEOUT_MS) {
     return new Promise((resolve) => {
       if (!tabId) return resolve(null);
-      chrome.tabs.sendMessage(tabId, message, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve(null);
-        } else {
-          resolve(response);
+
+      // Caller-side timeout: if the content script accepts the message but
+      // never answers (async handler died, port left open), the callback
+      // never fires and every await on this promise would hang — freezing the
+      // state-refresh loop until the watchdog shows a false timeout. Treat a
+      // silent port like a dropped message so callers can retry.
+      let settled = false;
+      const settle = (value) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
         }
-      });
+      };
+      const timeoutId = setTimeout(() => settle(null), timeoutMs);
+
+      try {
+        chrome.tabs.sendMessage(tabId, message, (response) => {
+          clearTimeout(timeoutId);
+
+          if (chrome.runtime.lastError) {
+            settle(null);
+          } else {
+            settle(response);
+          }
+        });
+      } catch (error) {
+        clearTimeout(timeoutId);
+        settle(null);
+      }
     });
   }
 
@@ -1599,7 +1823,7 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.status.textContent = 'Waiting for the current YouTube video...';
     elements.errorMessage.textContent = 'The YouTube page changed before the transcript finished loading.';
     showState('loading');
-    scheduleStateRefresh(loadId, loadContext);
+    scheduleStateRefresh(loadId, loadContext, { contentAlive: true });
   }
 
   function injectContentAssets(tabId = currentTabId) {
@@ -2118,6 +2342,8 @@ document.addEventListener('DOMContentLoaded', () => {
         `Download ${availableCount} ${isShortsTab ? 'Shorts ' : ''}${readyWord}${transcriptLabel}`;
     }
 
+    maybeRefreshCollectionLibraryStatus('channel');
+
     if (isSettling) {
       elements.channelHelperText.textContent = channelLoadMessage;
       elements.channelSummary.hidden = true;
@@ -2149,7 +2375,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!hasAnyResults) {
       elements.channelSummary.hidden = true;
       elements.channelSummary.textContent = '';
-      hideCollectionLibraryStatus('channel');
+      maybeRefreshCollectionLibraryStatus('channel');
       return;
     }
 
@@ -2252,6 +2478,8 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.btnCancelPlaylistOperation.hidden = !canCancelPlaylist;
     elements.btnCancelPlaylistOperation.disabled = !canCancelPlaylist;
 
+    maybeRefreshCollectionLibraryStatus('playlist');
+
     if (isScanning) {
       elements.playlistHelperText.textContent = `Downloading ${completedCount} / ${totalCount}`;
       elements.playlistSummary.hidden = true;
@@ -2278,7 +2506,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!hasAnyResults) {
       elements.playlistSummary.hidden = true;
       elements.playlistSummary.textContent = '';
-      hideCollectionLibraryStatus('playlist');
+      maybeRefreshCollectionLibraryStatus('playlist');
       return;
     }
 
@@ -2290,6 +2518,45 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function loadTranscriptState(options = {}) {
+    // Guard the whole load so a thrown error can never leave the panel frozen on
+    // "Loading". Without this, an unhandled rejection kills the state-refresh
+    // retry loop and the panel sits on the loading state forever with no error.
+    try {
+      return await loadTranscriptStateInner(options);
+    } catch (error) {
+      const loadId = options.loadId || activeLoadId;
+      const refreshContext = {
+        tabId: options.expectedTabId || currentTabId,
+        videoId: options.expectedVideoId || sidePanelState.videoId
+      };
+
+      // Ignore stale loads whose result we no longer care about.
+      if (options.loadId && loadId !== activeLoadId) {
+        return undefined;
+      }
+
+      if (options.preserveState && canPreserveLoadedTranscript(refreshContext)) {
+        reportSidePanelError(
+          'sidepanel:transcript-refresh',
+          error && error.message ? error.message : 'Background transcript refresh failed'
+        );
+        return undefined;
+      }
+
+      clearStateRefreshTimer();
+
+      if (elements.errorMessage) {
+        elements.errorMessage.textContent =
+          'ScribeDock hit an error while loading. Try reloading the YouTube tab.' +
+          (error && error.message ? ' (' + error.message + ')' : '');
+      }
+
+      showState('error');
+      return undefined;
+    }
+  }
+
+  async function loadTranscriptStateInner(options = {}) {
     const loadId = options.loadId || activeLoadId + 1;
     const expectedTabId = options.expectedTabId || currentTabId;
     const expectedVideoId = options.expectedVideoId || sidePanelState.videoId;
@@ -2343,9 +2610,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (loadId !== activeLoadId || !isCurrentLoadContext(loadContext)) return;
 
       if (!pageContext || pageContext.mode !== 'CHANNEL_MODE') {
-        clearStateRefreshTimer();
-        elements.errorMessage.textContent = 'Could not connect to this YouTube channel page. Please refresh.';
-        showState('error');
+        // A dropped message (content script still booting, SPA navigation in
+        // flight) is usually transient; keep the channel shell up and retry
+        // until the deadline instead of failing on the first miss.
+        renderChannelMode(buildLoadingChannelContext(tab, urlContext), null);
+        showState('channel');
+        scheduleStateRefresh(loadId, loadContext, {
+          failureMessage: 'Could not connect to this YouTube channel page. Please refresh.'
+        });
         return;
       }
 
@@ -2380,9 +2652,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (loadId !== activeLoadId || !isCurrentLoadContext(loadContext)) return;
 
       if (!pageContext || pageContext.mode !== 'PLAYLIST_MODE') {
-        clearStateRefreshTimer();
-        elements.errorMessage.textContent = 'Could not connect to this YouTube playlist page. Please refresh.';
-        showState('error');
+        // Transient miss (content script booting / SPA navigation): retry
+        // until the deadline instead of failing on the first dropped message.
+        scheduleStateRefresh(loadId, loadContext, {
+          failureMessage: 'Could not connect to this YouTube playlist page. Please refresh.'
+        });
         return;
       }
 
@@ -2421,10 +2695,23 @@ document.addEventListener('DOMContentLoaded', () => {
     if (loadId !== activeLoadId || !isCurrentLoadContext(loadContext)) return;
     
     if (!state) {
-      // Content script might not be ready or injected
-      clearStateRefreshTimer();
-      elements.errorMessage.textContent = 'Could not connect to YouTube page. Please refresh.';
-      showState('error');
+      // Content script might be between YouTube lifecycle states. A transient
+      // miss during a background refresh is harmless when good rows are already
+      // on screen, so keep them and retry quietly.
+      if (options.preserveState && canPreserveLoadedTranscript(loadContext)) {
+        scheduleStateRefresh(loadId, loadContext);
+        return;
+      }
+
+      // On a fresh load a null response is usually the content script still
+      // booting (tab mid-load, SPA navigation, service worker restart). Keep
+      // the loading state and retry until the deadline; only report a
+      // connection error if the page never answers.
+      elements.status.textContent = 'Connecting to the YouTube page...';
+      showState('loading');
+      scheduleStateRefresh(loadId, loadContext, {
+        failureMessage: 'Could not connect to YouTube page. Please refresh.'
+      });
       return;
     }
 
@@ -2441,10 +2728,26 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    if (
+      options.preserveState &&
+      canPreserveLoadedTranscript(loadContext) &&
+      !(state.status === 'loaded' && state.rows && state.rows.length > 0)
+    ) {
+      // Same-video refreshes can briefly report checking/loading (and YouTube
+      // occasionally reports a transient fetch error) after the transcript was
+      // already loaded. The last known-good transcript remains authoritative.
+      if (state.status === 'loading' || state.status === 'checking' || !state.status) {
+        scheduleStateRefresh(loadId, loadContext, { contentAlive: true });
+      } else {
+        clearStateRefreshTimer();
+      }
+      return;
+    }
+
     if (!state.videoTitle && state.status === 'loading') {
       elements.status.textContent = 'Loading transcript...';
       showState('loading');
-      scheduleStateRefresh(loadId, loadContext);
+      scheduleStateRefresh(loadId, loadContext, { contentAlive: true });
       return;
     }
 
@@ -2499,7 +2802,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       elements.status.textContent = state.status === 'loading' ? 'Loading transcript...' : 'Checking...';
       showState('loading');
-      scheduleStateRefresh(loadId, loadContext);
+      scheduleStateRefresh(loadId, loadContext, { contentAlive: true });
     }
   }
 
@@ -2941,6 +3244,54 @@ document.addEventListener('DOMContentLoaded', () => {
     return [successfulVideos];
   }
 
+  // Fetches the transcript rows for one ZIP part and re-attaches them to the
+  // part's metadata entries. The ZIP flows page through successes like this so
+  // a big channel never travels through a single runtime message (Chrome caps
+  // message size and the giant clones crashed the extension).
+  async function attachRowsToZipPart(messageType, partVideos, offset) {
+    // Paged parts carry up to 100 full transcripts, so serialization can
+    // legitimately outlast the default message timeout on big channels.
+    const partData = await sendMessageToTab(
+      { type: messageType, offset, limit: partVideos.length },
+      currentTabId,
+      ZIP_PART_MESSAGE_TIMEOUT_MS
+    );
+    const rowsByVideoId = {};
+
+    if (!partData || !Array.isArray(partData.successes)) {
+      // Continuing with a null part would silently write empty transcript
+      // files into the ZIP; fail the export instead so the user can retry.
+      throw new Error('Lost connection to the YouTube tab while collecting transcripts. Please try again.');
+    }
+
+    (partData && Array.isArray(partData.successes) ? partData.successes : []).forEach((video) => {
+      if (video && video.videoId) {
+        rowsByVideoId[video.videoId] = Array.isArray(video.rows) ? video.rows : [];
+      }
+    });
+
+    return partVideos.map((video) => ({
+      ...video,
+      rows: rowsByVideoId[video.videoId] || []
+    }));
+  }
+
+  // Reads all Library items WITHOUT transcript bodies for status/count work.
+  // Falls back to getAllItems on older stores that predate the summary reader.
+  function getLibraryItemSummaries(store) {
+    const safeStore = store || getLibraryStore();
+
+    if (!safeStore) {
+      return Promise.resolve([]);
+    }
+
+    if (typeof safeStore.getAllItemSummaries === 'function') {
+      return safeStore.getAllItemSummaries().catch(() => []);
+    }
+
+    return safeStore.getAllItems().catch(() => []);
+  }
+
   // Reads the saved-video id set from the Library so playlist/channel flows can
   // tell how many scanned transcripts are saved vs. unsaved.
   function getSavedVideoIdSet() {
@@ -2951,8 +3302,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return Promise.resolve({});
     }
 
-    return store
-      .getAllItems()
+    return getLibraryItemSummaries(store)
       .then((items) => statusApi.buildSavedVideoIdSet(items))
       .catch(() => ({}));
   }
@@ -2989,6 +3339,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // re-query the tab when the scan results actually change (renders are frequent).
   const collectionStatusSignatures = { channel: '', playlist: '' };
 
+  function resetCollectionLibraryStatusSignatures() {
+    collectionStatusSignatures.channel = '';
+    collectionStatusSignatures.playlist = '';
+  }
+
+  function refreshVisibleCollectionLibraryStatus() {
+    if (sidePanelState.mode === 'CHANNEL_MODE') {
+      refreshCollectionLibraryStatus('channel');
+    } else if (sidePanelState.mode === 'PLAYLIST_MODE') {
+      refreshCollectionLibraryStatus('playlist');
+    }
+  }
+
   function hideCollectionLibraryStatus(mode) {
     const isChannel = mode === 'channel';
     const statusEl = isChannel ? elements.channelLibraryStatus : elements.playlistLibraryStatus;
@@ -3001,8 +3364,111 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Refreshes the subtle saved/unsaved status line at most once per distinct
-  // scan result, and never while a ZIP is being prepared.
+  function getSourceItemIdForMode(mode) {
+    const identity = window.YTTranscriptLibraryIdentity;
+
+    if (!identity) {
+      return '';
+    }
+
+    if (mode === 'playlist') {
+      const context = sidePanelState.playlistContext || {};
+
+      return typeof identity.buildPlaylistItemId === 'function'
+        ? identity.buildPlaylistItemId(context.playlistId || '')
+        : context.playlistId
+          ? `playlist:${context.playlistId}`
+          : '';
+    }
+
+    if (mode === 'channel') {
+      const context = sidePanelState.channelContext || {};
+
+      return typeof identity.buildChannelItemId === 'function'
+        ? identity.buildChannelItemId(
+            context.channelIdFromUrl || context.channelId || '',
+            context.channelHandleFromUrl || context.channelHandle || ''
+          )
+        : '';
+    }
+
+    return '';
+  }
+
+  function countLinkedSourceChildren(mode, sourceId, sourceItem, allItems) {
+    const items = Array.isArray(allItems) ? allItems : [];
+    const directCount = items.filter((item) => {
+      if (!item || item.id === sourceId) {
+        return false;
+      }
+
+      if (mode === 'channel') {
+        return item.channelItemId === sourceId;
+      }
+
+      if (mode === 'playlist') {
+        return item.playlistItemId === sourceId;
+      }
+
+      return false;
+    }).length;
+    const childIds = sourceItem && Array.isArray(sourceItem.childVideoIds)
+      ? sourceItem.childVideoIds.length
+      : 0;
+    const savedVideoCount = Number(sourceItem && sourceItem.savedVideoCount) || 0;
+
+    return Math.max(directCount, childIds, savedVideoCount);
+  }
+
+  function findLibraryItemById(items, itemId) {
+    return (Array.isArray(items) ? items : []).find((item) => item && item.id === itemId) || null;
+  }
+
+  function buildSourceLibraryStatusCopy(mode, sourceId, sourceItem, allItems, split) {
+    const safeSplit = split || {};
+    const savedCount = Number(safeSplit.savedCount) || 0;
+    const newCount = Number(safeSplit.newCount) || 0;
+    let childCount;
+    let savedDate;
+    let parts;
+
+    if (!sourceId) {
+      return '';
+    }
+
+    if (sourceItem) {
+      childCount = countLinkedSourceChildren(mode, sourceId, sourceItem, allItems);
+      savedDate = formatSavedDate(sourceItem.lastSavedAt);
+      parts = ['In Library'];
+
+      if (childCount > 0) {
+        parts.push(childCount + ' saved');
+      }
+
+      if (savedDate) {
+        parts.push('Last downloaded ' + savedDate);
+      }
+
+      return parts.join(' \u00b7 ');
+    }
+
+    if (savedCount > 0) {
+      return (newCount > 0 ? 'Partial Library' : 'In Library') + ' \u00b7 ' + savedCount + ' saved';
+    }
+
+    return 'Not in Library';
+  }
+
+  // Scan states whose progress ticks must NOT trigger a Library re-read. While
+  // a scan is running it fires a state-change message per completed video, and
+  // each refresh reads the entire Library into the side panel. On a large
+  // Library that repeated full read is what OOM-crashed the extension mid-scan,
+  // so we defer the status refresh until the scan settles (completed / paused /
+  // cancelled / idle), where it runs exactly once.
+  const IN_PROGRESS_SCAN_STATUSES = { scanning: true, pausing: true, settling: true };
+
+  // Refreshes the source-level Library status at most once per distinct scan
+  // result. It still shows Not/In Library before a scan has produced ZIP data.
   function maybeRefreshCollectionLibraryStatus(mode) {
     if (sidePanelState.isPreparingZip) {
       return;
@@ -3010,13 +3476,29 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const isChannel = mode === 'channel';
     const zipButton = isChannel ? elements.btnDownloadChannelZip : elements.btnDownloadPlaylistZip;
+    const scanState = isChannel ? sidePanelState.channelScanState : sidePanelState.playlistScanState;
+    const sourceId = getSourceItemIdForMode(mode);
+    const scanStatus = scanState && scanState.status ? scanState.status : '';
 
-    if (!zipButton || zipButton.hidden) {
+    if (!sourceId) {
       hideCollectionLibraryStatus(mode);
       return;
     }
 
-    const signature = mode + ':' + (zipButton.textContent || '');
+    // Skip the whole-Library read while the scan is actively progressing; the
+    // settle tick (or the ZIP finally block) refreshes the line afterwards.
+    if (IN_PROGRESS_SCAN_STATUSES[scanStatus]) {
+      return;
+    }
+
+    const signature = [
+      mode,
+      sourceId,
+      zipButton && !zipButton.hidden ? zipButton.textContent || '' : 'no-zip',
+      scanStatus,
+      scanState && scanState.successCount ? scanState.successCount : 0,
+      scanState && scanState.failureCount ? scanState.failureCount : 0
+    ].join('|');
 
     if (collectionStatusSignatures[mode] === signature) {
       return;
@@ -3058,23 +3540,35 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusEl = isChannel ? elements.channelLibraryStatus : elements.playlistLibraryStatus;
     const zipButton = isChannel ? elements.btnDownloadChannelZip : elements.btnDownloadPlaylistZip;
     const messageType = isChannel ? 'GET_CHANNEL_EXPORT_DATA' : 'GET_PLAYLIST_EXPORT_DATA';
+    const store = getLibraryStore();
+    const sourceId = getSourceItemIdForMode(mode);
+    const hasZipResults = Boolean(zipButton && !zipButton.hidden);
+    let splitPromise;
 
-    if (!statusEl || !zipButton) {
+    if (!statusEl) {
       return Promise.resolve();
     }
 
-    // Only meaningful once the ZIP button is available (a scan produced results),
-    // and when the Library store is present to compare against.
-    if (zipButton.hidden || getLibraryStore() === null) {
+    if (!sourceId || !store) {
       statusEl.hidden = true;
       statusEl.textContent = '';
       return Promise.resolve();
     }
 
-    return sendMessageToTab({ type: messageType })
-      .then((exportData) => splitExportSuccessesBySaved(exportData))
-      .then((split) => {
-        const copy = buildCollectionStatusCopy(split);
+    // metaOnly keeps this frequent status refresh cheap: it only needs video
+    // ids, so the content script must not clone every transcript into the
+    // response (a large channel scan used to OOM-crash the extension here).
+    splitPromise = hasZipResults
+      ? sendMessageToTab({ type: messageType, metaOnly: true }).then((exportData) => splitExportSuccessesBySaved(exportData))
+      : Promise.resolve(null);
+
+    return Promise.all([
+      getLibraryItemSummaries(store),
+      splitPromise.catch(() => null)
+    ])
+      .then(([items, split]) => {
+        const sourceItem = findLibraryItemById(items, sourceId);
+        const copy = buildSourceLibraryStatusCopy(mode, sourceId, sourceItem, items, split);
 
         if (!copy) {
           statusEl.hidden = true;
@@ -3107,7 +3601,8 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.btnDownloadChannelZip.textContent = 'Preparing ZIP...';
 
     try {
-      const exportData = await sendMessageToTab({ type: 'GET_CHANNEL_EXPORT_DATA' });
+      // metaOnly: transcript rows are fetched per ZIP part below.
+      const exportData = await sendMessageToTab({ type: 'GET_CHANNEL_EXPORT_DATA', metaOnly: true });
 
       if (!exportHelpers) {
         throw new Error('Export tools were not loaded. Close and reopen the side panel.');
@@ -3137,9 +3632,9 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const zipParts = createBulkZipParts(exportHelpers, successfulVideos);
       const totalZipParts = zipParts.length;
+      const channelParent = buildChannelParentRecord(exportData);
 
       for (let partIndex = 0; partIndex < totalZipParts; partIndex += 1) {
-        const partVideos = zipParts[partIndex];
         const zip = new zipCtor();
         const partLabel = totalZipParts > 1 ? ` ${partIndex + 1}/${totalZipParts}` : '';
 
@@ -3147,6 +3642,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (totalZipParts > 1) {
           elements.channelHelperText.textContent = `Preparing ZIP part ${partIndex + 1} of ${totalZipParts}.`;
         }
+
+        const partVideos = await attachRowsToZipPart(
+          'GET_CHANNEL_EXPORT_DATA',
+          zipParts[partIndex],
+          partIndex * BULK_ZIP_TRANSCRIPTS_PER_PART
+        );
 
         partVideos.forEach((video) => {
           zip.file(
@@ -3192,13 +3693,17 @@ document.addEventListener('DOMContentLoaded', () => {
           blob,
           { chromeApi: chrome, urlApi: URL }
         );
+
+        elements.btnDownloadChannelZip.textContent = `Saving to Library${partLabel}...`;
+        await recordBulkLibrarySaves(partVideos, channelParent, {
+          format,
+          source: 'channel',
+          refresh: false
+        });
       }
 
       recordSuccessfulDownloadForSupportNudge();
-      recordBulkLibrarySaves(successfulVideos, buildChannelParentRecord(exportData), {
-        format,
-        source: 'channel'
-      });
+      refreshLibraryAfterSave();
     } catch (error) {
       showZipDownloadError(elements.channelHelperText, error);
     } finally {
@@ -3242,7 +3747,8 @@ document.addEventListener('DOMContentLoaded', () => {
     elements.btnDownloadPlaylistZip.textContent = 'Preparing ZIP...';
 
     try {
-      const exportData = await sendMessageToTab({ type: 'GET_PLAYLIST_EXPORT_DATA' });
+      // metaOnly: transcript rows are fetched per ZIP part below.
+      const exportData = await sendMessageToTab({ type: 'GET_PLAYLIST_EXPORT_DATA', metaOnly: true });
 
       if (!exportHelpers) {
         throw new Error('Export tools were not loaded. Close and reopen the side panel.');
@@ -3272,9 +3778,9 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const zipParts = createBulkZipParts(exportHelpers, successfulVideos);
       const totalZipParts = zipParts.length;
+      const playlistParent = buildPlaylistParentRecord(exportData);
 
       for (let partIndex = 0; partIndex < totalZipParts; partIndex += 1) {
-        const partVideos = zipParts[partIndex];
         const zip = new zipCtor();
         const partLabel = totalZipParts > 1 ? ` ${partIndex + 1}/${totalZipParts}` : '';
 
@@ -3282,6 +3788,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (totalZipParts > 1) {
           elements.playlistHelperText.textContent = `Preparing ZIP part ${partIndex + 1} of ${totalZipParts}.`;
         }
+
+        const partVideos = await attachRowsToZipPart(
+          'GET_PLAYLIST_EXPORT_DATA',
+          zipParts[partIndex],
+          partIndex * BULK_ZIP_TRANSCRIPTS_PER_PART
+        );
 
         partVideos.forEach((video) => {
           zip.file(
@@ -3315,13 +3827,17 @@ document.addEventListener('DOMContentLoaded', () => {
           blob,
           { chromeApi: chrome, urlApi: URL }
         );
+
+        elements.btnDownloadPlaylistZip.textContent = `Saving to Library${partLabel}...`;
+        await recordBulkLibrarySaves(partVideos, playlistParent, {
+          format,
+          source: 'playlist',
+          refresh: false
+        });
       }
 
       recordSuccessfulDownloadForSupportNudge();
-      recordBulkLibrarySaves(successfulVideos, buildPlaylistParentRecord(exportData), {
-        format,
-        source: 'playlist'
-      });
+      refreshLibraryAfterSave();
     } catch (error) {
       showZipDownloadError(elements.playlistHelperText, error);
     } finally {
@@ -3388,7 +3904,13 @@ document.addEventListener('DOMContentLoaded', () => {
         message.type === 'YT_PLAYLIST_SCAN_STATE_CHANGED'
       )
     ) {
+      // preserveState keeps the current UI (channel scan, loaded transcript,
+      // ...) on screen while the refreshed state is fetched. Without it every
+      // scan progress tick flashed the single-video "Loading transcript"
+      // screen, and slow ticks parked the panel there until the watchdog
+      // showed a false "timed out" error.
       loadTranscriptState({
+        preserveState: true,
         expectedTabId: sender && sender.tab ? sender.tab.id : currentTabId
       });
     }
@@ -3419,8 +3941,16 @@ document.addEventListener('DOMContentLoaded', () => {
     bulkDelete: document.getElementById('library-bulk-delete'),
     body: document.getElementById('library-body'),
     grid: document.getElementById('library-grid'),
+    collectionsSection: document.getElementById('library-collections-section'),
+    collectionsGrid: document.getElementById('library-collections-grid'),
+    collectionsEmpty: document.getElementById('library-collections-empty'),
+    collectionsCreate: document.getElementById('library-collections-create'),
     empty: document.getElementById('library-empty'),
     emptyText: document.getElementById('library-empty-text'),
+    pagination: document.getElementById('library-pagination'),
+    pagePrev: document.getElementById('library-page-prev'),
+    pageInfo: document.getElementById('library-page-info'),
+    pageNext: document.getElementById('library-page-next'),
     detailBack: document.getElementById('library-detail-back'),
     detailBody: document.getElementById('library-detail-body'),
     maintenanceSummary: document.getElementById('library-maintenance-summary'),
@@ -3449,9 +3979,18 @@ document.addEventListener('DOMContentLoaded', () => {
     collections: [],
     selectMode: false,
     selected: {},
+    page: 1,
     detailItemId: '',
+    // Detail view can show a single item, a channel group, or a collection.
+    detailMode: 'item',
+    detailGroupId: '',
+    groupQuery: '',
+    groupSort: 'newest',
+    groupPage: 1,
     loaded: false
   };
+
+  const LIBRARY_PAGE_SIZE = 100;
 
   let libraryOrganizer = null;
   let toastTimer = null;
@@ -3575,6 +4114,13 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryReady = libraryReady
       .catch(() => {})
       .then(() => {
+        const visible = getVisibleItems();
+        const targetIndex = visible.findIndex((item) => item && item.id === itemId);
+
+        if (targetIndex >= 0) {
+          libraryState.page = Math.floor(targetIndex / LIBRARY_PAGE_SIZE) + 1;
+        }
+
         renderLibraryGrid();
         highlightLibraryCard(itemId);
       })
@@ -3641,6 +4187,201 @@ document.addEventListener('DOMContentLoaded', () => {
     return libraryState.items.filter((item) => item && item.id === itemId)[0] || null;
   }
 
+  function normalizeRecoveredChannelName(value) {
+    return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function buildRecoveredChannelItemId(channelName) {
+    const value = normalizeRecoveredChannelName(channelName);
+    let hash = 5381;
+
+    for (let index = 0; index < value.length; index += 1) {
+      hash = ((hash << 5) + hash) ^ value.charCodeAt(index);
+    }
+
+    return value ? 'channel:recovered-' + (hash >>> 0).toString(36) : '';
+  }
+
+  function getLibraryVideoId(item) {
+    if (item && item.videoId) {
+      return item.videoId;
+    }
+
+    if (item && typeof item.id === 'string' && item.id.indexOf('video:') === 0) {
+      return item.id.slice('video:'.length);
+    }
+
+    return '';
+  }
+
+  // Early Library versions sometimes finished the ZIP but lost the channel
+  // parent because it was queued after every child write. Downloads retain a
+  // small `source: channel` record, so use that explicit evidence to restore
+  // missing parents. Ordinary single-video saves are never inferred as channel
+  // downloads. Existing parents are extended instead of duplicated.
+  function restoreMissingChannelParents(items, store) {
+    const safeItems = Array.isArray(items) ? items : [];
+    const adapter = store && store.adapter;
+
+    if (
+      !adapter ||
+      (typeof adapter.getAllSummaries !== 'function' && typeof adapter.getAll !== 'function')
+    ) {
+      return Promise.resolve(safeItems);
+    }
+
+    const readDownloads = typeof adapter.getAllSummaries === 'function'
+      ? adapter.getAllSummaries.bind(adapter)
+      : adapter.getAll.bind(adapter);
+
+    return readDownloads('downloads')
+      .then((downloads) => {
+        const channelDownloadItemIds = {};
+        const claimedItemIds = {};
+        const channelsByName = {};
+        const channelIds = {};
+        const pendingParents = {};
+
+        (Array.isArray(downloads) ? downloads : []).forEach((download) => {
+          if (download && download.source === 'channel' && download.itemId) {
+            channelDownloadItemIds[download.itemId] = true;
+          }
+        });
+
+        if (Object.keys(channelDownloadItemIds).length === 0) {
+          return safeItems;
+        }
+
+        safeItems.forEach((item) => {
+          if (item && item.type === 'channel') {
+            channelIds[item.id] = true;
+            const nameKey = normalizeRecoveredChannelName(item.title);
+
+            if (nameKey && !channelsByName[nameKey]) {
+              channelsByName[nameKey] = item;
+            }
+
+            (Array.isArray(item.childVideoIds) ? item.childVideoIds : []).forEach((videoId) => {
+              if (videoId) {
+                claimedItemIds['video:' + videoId] = true;
+              }
+            });
+          }
+        });
+
+        safeItems.forEach((item) => {
+          if (
+            item &&
+            item.sourceType === 'channel' &&
+            item.channelItemId &&
+            channelIds[item.channelItemId]
+          ) {
+            claimedItemIds[item.id] = true;
+          }
+        });
+
+        safeItems.forEach((item) => {
+          const nameKey = normalizeRecoveredChannelName(item && item.channelName);
+
+          if (
+            !item ||
+            (item.type !== 'video' && item.type !== 'short') ||
+            !channelDownloadItemIds[item.id] ||
+            claimedItemIds[item.id] ||
+            !nameKey
+          ) {
+            return;
+          }
+
+          const existingChannel = channelsByName[nameKey];
+          const parentId = existingChannel && existingChannel.id
+            ? existingChannel.id
+            : item.sourceType === 'channel' && item.channelItemId
+              ? item.channelItemId
+              : buildRecoveredChannelItemId(item.channelName);
+          const parent = pendingParents[parentId] || Object.assign(
+            {},
+            existingChannel || {},
+            {
+              id: parentId,
+              type: 'channel',
+              channelKey: parentId,
+              title: (existingChannel && existingChannel.title) || item.channelName,
+              url: (existingChannel && existingChannel.url) || '',
+              avatarUrl: (existingChannel && existingChannel.avatarUrl) || '',
+              sourcePageType: 'channel',
+              recoveredFromDownloads: true,
+              childVideoIds: Array.isArray(existingChannel && existingChannel.childVideoIds)
+                ? existingChannel.childVideoIds.slice()
+                : []
+            }
+          );
+          const videoId = getLibraryVideoId(item);
+
+          if (videoId && parent.childVideoIds.indexOf(videoId) === -1) {
+            parent.childVideoIds.push(videoId);
+          }
+
+          parent.knownVideoIds = parent.childVideoIds.slice();
+          parent.savedVideoCount = parent.childVideoIds.length;
+          parent.lastScannedAt = parent.lastScannedAt || item.lastSavedAt || item.firstSavedAt || '';
+          pendingParents[parentId] = parent;
+        });
+
+        const parents = Object.keys(pendingParents).map((id) => pendingParents[id]);
+
+        if (parents.length === 0) {
+          return safeItems;
+        }
+
+        return Promise.all(parents.map((parent) => {
+          const cleanParent = Object.assign({}, parent);
+          const decorationFields = {
+            tags: parent.tags,
+            tagIds: parent.tagIds,
+            tagList: parent.tagList,
+            collectionIds: parent.collectionIds,
+            collectionNames: parent.collectionNames
+          };
+
+          delete cleanParent.tags;
+          delete cleanParent.tagIds;
+          delete cleanParent.tagList;
+          delete cleanParent.collectionIds;
+          delete cleanParent.collectionNames;
+
+          return store.saveTranscriptItem(cleanParent).then((savedParent) =>
+            Object.assign(savedParent, decorationFields)
+          );
+        })).then(
+          (savedParents) => {
+            const byId = {};
+
+            safeItems.forEach((item) => {
+              if (item && item.id) {
+                byId[item.id] = item;
+              }
+            });
+
+            savedParents.forEach((parent) => {
+              if (parent && parent.id) {
+                byId[parent.id] = parent;
+              }
+            });
+
+            return Object.keys(byId).map((id) => byId[id]);
+          }
+        );
+      })
+      .catch((error) => {
+        reportSidePanelError(
+          'sidepanel:library-channel-recovery',
+          error && error.message ? error.message : 'Channel recovery failed'
+        );
+        return safeItems;
+      });
+  }
+
   function loadLibraryItems() {
     const store = getLibraryStore();
     const organizer = getLibraryOrganizer();
@@ -3653,7 +4394,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     libraryReady = libraryReady
       .catch(() => {})
-      .then(() => store.getAllItems())
+      .then(() => getLibraryItemSummaries(store))
       .then((items) => {
         const safeItems = Array.isArray(items) ? items : [];
 
@@ -3663,6 +4404,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         return safeItems;
       })
+      .then((decorated) => restoreMissingChannelParents(decorated, store))
       .then((decorated) => {
         libraryState.items = Array.isArray(decorated) ? decorated : [];
         libraryState.loaded = true;
@@ -3691,17 +4433,24 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    resetCollectionLibraryStatusSignatures();
+
     if (libraryState.activeTab === 'library') {
       loadLibraryItems();
+      libraryReady = libraryReady
+        .catch(() => {})
+        .then(() => refreshVisibleCollectionLibraryStatus())
+        .catch(() => {});
       return;
     }
 
     libraryReady = libraryReady
       .catch(() => {})
-      .then(() => store.getAllItems())
+      .then(() => getLibraryItemSummaries(store))
       .then((items) => {
         libraryState.items = Array.isArray(items) ? items : [];
         updateLibraryTabCount();
+        refreshVisibleCollectionLibraryStatus();
       })
       .catch(() => {});
   }
@@ -3729,7 +4478,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const count = libraryState.items.length;
-    libraryUi.savedCount.textContent = count + ' saved';
+    const searchApi = window.YTTranscriptLibrarySearch;
+    const counts = searchApi && typeof searchApi.countByFilter === 'function'
+      ? searchApi.countByFilter(libraryState.items)
+      : { channels: 0 };
+    const channelCount = Number(counts.channels) || 0;
+
+    libraryUi.savedCount.textContent = libraryState.filter === 'channels'
+      ? channelCount + ' channel' + (channelCount === 1 ? '' : 's') + ' · ' + count + ' total saved'
+      : count + ' saved · ' + channelCount + ' channel' + (channelCount === 1 ? '' : 's');
   }
 
   // Single source of truth for refreshing the Library after any mutation
@@ -3738,20 +4495,67 @@ document.addEventListener('DOMContentLoaded', () => {
   // maintenance summary, and the open detail. loadLibraryItems() owns the
   // libraryReady chain; we append the extra UI updates to it.
   function refreshLibraryUi() {
+    resetCollectionLibraryStatusSignatures();
     loadLibraryItems();
 
     libraryReady = libraryReady
       .catch(() => {})
       .then(() => {
         renderLibraryMaintenanceSummary();
-
-        if (libraryState.detailItemId) {
-          renderDetail(libraryState.detailItemId);
-        }
+        renderActiveDetail();
+        refreshVisibleCollectionLibraryStatus();
       })
       .catch(() => {});
 
     return libraryReady;
+  }
+
+  // Builds a lookup of which library items belong inside a downloaded channel so
+  // the top-level grid can hide them (they live under the channel card instead).
+  // New saves carry sourceType/channelItemId directly; older libraries are
+  // migrated on the fly by reading each channel parent's childVideoIds.
+  function buildChannelChildIndex() {
+    const identity = window.YTTranscriptLibraryIdentity;
+    const childToChannel = {};
+
+    // Pass 1: explicit links from newer saves.
+    libraryState.items.forEach((item) => {
+      if (item && item.sourceType === 'channel' && item.channelItemId) {
+        childToChannel[item.id] = item.channelItemId;
+      }
+    });
+
+    // Pass 2: migrate older channel children via the channel parent's stored
+    // child video ids (raw 11-char ids) -> the "video:<id>" library id.
+    libraryState.items.forEach((item) => {
+      if (!item || item.type !== 'channel') {
+        return;
+      }
+
+      const childIds = Array.isArray(item.childVideoIds) ? item.childVideoIds : [];
+      childIds.forEach((rawId) => {
+        const childItemId =
+          identity && typeof identity.buildVideoItemId === 'function'
+            ? identity.buildVideoItemId(rawId)
+            : rawId
+              ? 'video:' + rawId
+              : '';
+
+        // Only claim it if the item exists and is not already owned by another
+        // channel (explicit links from pass 1 win).
+        if (childItemId && !childToChannel[childItemId]) {
+          childToChannel[childItemId] = item.id;
+        }
+      });
+    });
+
+    return childToChannel;
+  }
+
+  function getChannelChildIds(channelItemId) {
+    const index = buildChannelChildIndex();
+
+    return Object.keys(index).filter((childId) => index[childId] === channelItemId);
   }
 
   function getVisibleItems() {
@@ -3761,7 +4565,18 @@ document.addEventListener('DOMContentLoaded', () => {
       return libraryState.items.slice();
     }
 
-    return searchApi.queryLibraryItems(libraryState.items, {
+    // Hide channel children from the top-level grid so a downloaded channel of
+    // 100+ videos shows as one card, not 100 rows. Searching still surfaces
+    // them so nothing becomes unfindable.
+    const isSearching = Boolean(libraryState.query && libraryState.query.trim());
+    let source = libraryState.items;
+
+    if (!isSearching) {
+      const childIndex = buildChannelChildIndex();
+      source = libraryState.items.filter((item) => !(item && childIndex[item.id]));
+    }
+
+    return searchApi.queryLibraryItems(source, {
       filter: libraryState.filter,
       sort: libraryState.sort,
       query: libraryState.query
@@ -4003,7 +4818,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     actions.appendChild(favBtn);
 
-    if (item.url) {
+    if (item.type === 'channel') {
+      // A channel card opens the drill-in view of its downloaded videos.
+      actions.appendChild(createActionButton('Open', () => openChannelDetail(item.id)));
+    } else if (item.url) {
       actions.appendChild(createActionButton('Open', () => openItemUrl(item)));
     }
 
@@ -4011,6 +4829,12 @@ document.addEventListener('DOMContentLoaded', () => {
       actions.appendChild(createActionButton('Copy', () => copyItemTranscript(item)));
       actions.appendChild(createActionButton('Export', () => exportItemTranscript(item)));
     }
+
+    // "Add to collection" is available on every card type so videos, playlists,
+    // and channel groups can all be filed into a folder.
+    actions.appendChild(
+      createActionButton('Add to collection', () => promptMoveToCollection([item.id]))
+    );
 
     actions.appendChild(createActionButton('Manage', () => openDetail(item.id)));
 
@@ -4021,6 +4845,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (libraryState.selectMode) {
         toggleSelection(item.id, !libraryState.selected[item.id]);
         renderLibraryGrid();
+      } else if (item.type === 'channel') {
+        openChannelDetail(item.id);
       } else {
         openDetail(item.id);
       }
@@ -4029,16 +4855,108 @@ document.addEventListener('DOMContentLoaded', () => {
     return card;
   }
 
+  // Counts how many library items belong to each collection so the folder
+  // cards can show "N items".
+  function countItemsByCollection() {
+    const counts = {};
+
+    libraryState.items.forEach((item) => {
+      const ids = Array.isArray(item.collectionIds) ? item.collectionIds : [];
+      ids.forEach((collectionId) => {
+        counts[collectionId] = (counts[collectionId] || 0) + 1;
+      });
+    });
+
+    return counts;
+  }
+
+  // Renders the Collections ("folders") strip above the grid. Hidden entirely
+  // while searching so search results stay focused on transcripts.
+  function renderCollectionsSection() {
+    if (!libraryUi.collectionsSection || !libraryUi.collectionsGrid) {
+      return;
+    }
+
+    const isSearching = Boolean(libraryState.query && libraryState.query.trim());
+    const collections = Array.isArray(libraryState.collections)
+      ? libraryState.collections
+      : [];
+
+    // Keep the section out of the way while searching or when the whole Library
+    // is empty (the empty-state message covers that case).
+    if (isSearching || libraryState.items.length === 0) {
+      libraryUi.collectionsSection.hidden = true;
+      return;
+    }
+
+    libraryUi.collectionsSection.hidden = false;
+    libraryUi.collectionsGrid.textContent = '';
+
+    if (collections.length === 0) {
+      libraryUi.collectionsGrid.hidden = true;
+      if (libraryUi.collectionsEmpty) {
+        libraryUi.collectionsEmpty.hidden = false;
+      }
+      return;
+    }
+
+    libraryUi.collectionsGrid.hidden = false;
+    if (libraryUi.collectionsEmpty) {
+      libraryUi.collectionsEmpty.hidden = true;
+    }
+
+    const counts = countItemsByCollection();
+    const fragment = document.createDocumentFragment();
+
+    collections.forEach((collection) => {
+      const card = document.createElement('button');
+      card.className = 'library-collection-card';
+      card.type = 'button';
+      card.setAttribute('role', 'listitem');
+      card.addEventListener('click', () => openCollectionDetail(collection.id));
+
+      const icon = document.createElement('span');
+      icon.className = 'library-collection-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '📁'; // folder
+      card.appendChild(icon);
+
+      const text = document.createElement('span');
+      text.className = 'library-collection-text';
+
+      const name = document.createElement('span');
+      name.className = 'library-collection-name';
+      name.textContent = collection.name || 'Collection';
+      text.appendChild(name);
+
+      const count = counts[collection.id] || 0;
+      const meta = document.createElement('span');
+      meta.className = 'library-collection-meta';
+      meta.textContent = count + ' item' + (count === 1 ? '' : 's');
+      text.appendChild(meta);
+
+      card.appendChild(text);
+      fragment.appendChild(card);
+    });
+
+    libraryUi.collectionsGrid.appendChild(fragment);
+  }
+
   function renderLibraryGrid() {
     if (!libraryUi.grid) {
       return;
     }
 
     updateLibrarySavedCount();
+    renderCollectionsSection();
 
     const visible = getVisibleItems();
 
     libraryUi.grid.textContent = '';
+
+    if (libraryUi.pagination) {
+      libraryUi.pagination.hidden = true;
+    }
 
     if (libraryState.items.length === 0) {
       libraryUi.empty.hidden = false;
@@ -4058,11 +4976,25 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryUi.empty.hidden = true;
     libraryUi.grid.hidden = false;
 
+    const pageCount = Math.max(1, Math.ceil(visible.length / LIBRARY_PAGE_SIZE));
+    libraryState.page = Math.max(1, Math.min(libraryState.page, pageCount));
+    const pageStart = (libraryState.page - 1) * LIBRARY_PAGE_SIZE;
+    const pageItems = visible.slice(pageStart, pageStart + LIBRARY_PAGE_SIZE);
     const fragment = document.createDocumentFragment();
-    visible.forEach((item) => {
+    pageItems.forEach((item) => {
       fragment.appendChild(renderLibraryCard(item));
     });
     libraryUi.grid.appendChild(fragment);
+
+    if (libraryUi.pagination && libraryUi.pageInfo && libraryUi.pagePrev && libraryUi.pageNext) {
+      const first = pageStart + 1;
+      const last = Math.min(pageStart + pageItems.length, visible.length);
+
+      libraryUi.pagination.hidden = false;
+      libraryUi.pageInfo.textContent = 'Showing ' + first + '–' + last + ' of ' + visible.length;
+      libraryUi.pagePrev.disabled = libraryState.page <= 1;
+      libraryUi.pageNext.disabled = libraryState.page >= pageCount;
+    }
   }
 
   function openItemUrl(item) {
@@ -4077,8 +5009,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function copyItemTranscript(item) {
-    const text = item && item.transcriptText ? item.transcriptText : '';
+  function loadFullLibraryItem(item) {
+    const store = getLibraryStore();
+
+    if (!item || !item.id || !store || typeof store.getItem !== 'function') {
+      return Promise.resolve(null);
+    }
+
+    if (item.transcriptText) {
+      return Promise.resolve(item);
+    }
+
+    return store.getItem(item.id).catch(() => null);
+  }
+
+  async function copyItemTranscript(item) {
+    const fullItem = await loadFullLibraryItem(item);
+    const text = fullItem && fullItem.transcriptText ? fullItem.transcriptText : '';
 
     if (!text) {
       showLibraryToast('No transcript text stored for this item.');
@@ -4095,9 +5042,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function exportItemTranscript(item) {
+  async function exportItemTranscript(item) {
     const exportHelpers = window.YTTranscriptExport;
-    const text = item && item.transcriptText ? item.transcriptText : '';
+    const fullItem = await loadFullLibraryItem(item);
+    const text = fullItem && fullItem.transcriptText ? fullItem.transcriptText : '';
 
     if (!text || !exportHelpers || typeof exportHelpers.downloadTextFile !== 'function') {
       showLibraryToast('No transcript text stored for this item.');
@@ -4106,7 +5054,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const filename =
       typeof exportHelpers.createSafeFileName === 'function'
-        ? exportHelpers.createSafeFileName(item.title || 'transcript', 'txt')
+        ? exportHelpers.createSafeFileName(fullItem.title || 'transcript', 'txt')
         : 'transcript.txt';
     const didDownload = exportHelpers.downloadTextFile(filename, text, document);
 
@@ -4197,9 +5145,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Detail view ---------------------------------------------------------
 
-  function openDetail(itemId) {
-    libraryState.detailItemId = itemId;
-
+  function showDetailView() {
     if (libraryUi.viewLibrary) {
       libraryUi.viewLibrary.hidden = true;
     }
@@ -4207,12 +5153,56 @@ document.addEventListener('DOMContentLoaded', () => {
     if (libraryUi.viewDetail) {
       libraryUi.viewDetail.hidden = false;
     }
+  }
 
-    renderDetail(itemId);
+  function openDetail(itemId) {
+    libraryState.detailMode = 'item';
+    libraryState.detailItemId = itemId;
+    libraryState.detailGroupId = '';
+    showDetailView();
+    renderActiveDetail();
+  }
+
+  // Opens the drill-in view for a downloaded channel: one screen listing every
+  // video saved under that channel, with its own search + sort.
+  function openChannelDetail(channelItemId) {
+    libraryState.detailMode = 'channel';
+    libraryState.detailGroupId = channelItemId;
+    libraryState.detailItemId = '';
+    libraryState.groupQuery = '';
+    libraryState.groupSort = 'newest';
+    libraryState.groupPage = 1;
+    showDetailView();
+    renderActiveDetail();
+  }
+
+  // Opens a collection ("folder") detail view listing every item in it.
+  function openCollectionDetail(collectionId) {
+    libraryState.detailMode = 'collection';
+    libraryState.detailGroupId = collectionId;
+    libraryState.detailItemId = '';
+    libraryState.groupQuery = '';
+    libraryState.groupSort = 'newest';
+    libraryState.groupPage = 1;
+    showDetailView();
+    renderActiveDetail();
+  }
+
+  // Re-renders whatever detail screen is currently open. Called after mutations.
+  function renderActiveDetail() {
+    if (libraryState.detailMode === 'channel') {
+      renderChannelDetail(libraryState.detailGroupId);
+    } else if (libraryState.detailMode === 'collection') {
+      renderCollectionDetail(libraryState.detailGroupId);
+    } else if (libraryState.detailItemId) {
+      renderDetail(libraryState.detailItemId);
+    }
   }
 
   function closeDetail() {
     libraryState.detailItemId = '';
+    libraryState.detailMode = 'item';
+    libraryState.detailGroupId = '';
 
     if (libraryUi.viewDetail) {
       libraryUi.viewDetail.hidden = true;
@@ -4221,6 +5211,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (libraryUi.viewLibrary && libraryState.activeTab === 'library') {
       libraryUi.viewLibrary.hidden = false;
     }
+
+    renderLibraryGrid();
   }
 
   function createDetailSection(titleText, extraClassName) {
@@ -4418,6 +5410,559 @@ document.addEventListener('DOMContentLoaded', () => {
     libraryUi.detailBody.appendChild(danger.section);
   }
 
+  // --- Group detail (channels + collections) -------------------------------
+
+  // Applies the group's own search box + sort dropdown to a list of items and
+  // returns the visible subset. Reuses the shared library search engine so
+  // group views behave exactly like the main grid.
+  function filterGroupItems(items) {
+    const searchApi = window.YTTranscriptLibrarySearch;
+    const safeItems = Array.isArray(items) ? items : [];
+
+    if (!searchApi || typeof searchApi.queryLibraryItems !== 'function') {
+      return safeItems.slice();
+    }
+
+    return searchApi.queryLibraryItems(safeItems, {
+      filter: 'all',
+      sort: libraryState.groupSort,
+      query: libraryState.groupQuery
+    });
+  }
+
+  // Builds the shared header + toolbar + item list for a channel or collection
+  // detail screen. config supplies the title, subtitle, optional media item,
+  // header action buttons, the item array, and a per-item action builder.
+  function renderGroupDetail(config) {
+    if (!libraryUi.detailBody) {
+      return;
+    }
+
+    const safeConfig = config || {};
+    const items = Array.isArray(safeConfig.items) ? safeConfig.items : [];
+    libraryUi.detailBody.textContent = '';
+
+    if (safeConfig.missing) {
+      const empty = document.createElement('p');
+      empty.className = 'library-detail-meta';
+      empty.id = 'library-detail-title';
+      empty.textContent = safeConfig.missingText || 'This item is no longer in your Library.';
+      libraryUi.detailBody.appendChild(empty);
+      return;
+    }
+
+    const hero = document.createElement('div');
+    hero.className = 'library-detail-hero';
+
+    if (safeConfig.mediaItem) {
+      hero.appendChild(createMediaSlot(safeConfig.mediaItem, 'library-detail-media'));
+    }
+
+    const heading = document.createElement('div');
+    heading.className = 'library-detail-heading';
+
+    const title = document.createElement('h2');
+    title.className = 'library-detail-title';
+    title.id = 'library-detail-title';
+    title.textContent = safeConfig.title || 'Untitled';
+    heading.appendChild(title);
+
+    const summary = document.createElement('div');
+    summary.className = 'library-detail-meta';
+    summary.textContent = safeConfig.subtitle || '';
+    heading.appendChild(summary);
+
+    hero.appendChild(heading);
+    libraryUi.detailBody.appendChild(hero);
+
+    // Header actions (Export all, Rename, Delete, etc.).
+    const headerActions = Array.isArray(safeConfig.headerActions) ? safeConfig.headerActions : [];
+    if (headerActions.length) {
+      const actionRow = document.createElement('div');
+      actionRow.className = 'library-group-actions';
+      headerActions.forEach((action) => {
+        if (!action) {
+          return;
+        }
+        const btn = document.createElement('button');
+        btn.className = 'library-card-btn' + (action.variant === 'danger' ? ' is-danger' : '');
+        btn.type = 'button';
+        btn.textContent = action.label;
+        btn.addEventListener('click', action.onClick);
+        actionRow.appendChild(btn);
+      });
+      libraryUi.detailBody.appendChild(actionRow);
+    }
+
+    // Search + sort toolbar.
+    const toolbar = document.createElement('div');
+    toolbar.className = 'library-group-toolbar';
+
+    const search = document.createElement('input');
+    search.className = 'library-group-search';
+    search.type = 'search';
+    search.placeholder = safeConfig.searchPlaceholder || 'Search in here…';
+    search.value = libraryState.groupQuery;
+    search.setAttribute('aria-label', safeConfig.searchPlaceholder || 'Search in here');
+    search.addEventListener('input', (event) => {
+      libraryState.groupQuery = event.target.value || '';
+      libraryState.groupPage = 1;
+      renderActiveDetail();
+    });
+    toolbar.appendChild(search);
+
+    const sort = document.createElement('select');
+    sort.className = 'library-group-sort';
+    sort.setAttribute('aria-label', 'Sort items');
+    [
+      ['newest', 'Newest'],
+      ['oldest', 'Oldest'],
+      ['a-z', 'Title'],
+      ['most-saved', 'Most saved']
+    ].forEach(([value, label]) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      if (libraryState.groupSort === value) {
+        option.selected = true;
+      }
+      sort.appendChild(option);
+    });
+    sort.addEventListener('change', (event) => {
+      libraryState.groupSort = event.target.value || 'newest';
+      libraryState.groupPage = 1;
+      renderActiveDetail();
+    });
+    toolbar.appendChild(sort);
+
+    libraryUi.detailBody.appendChild(toolbar);
+
+    const countRow = document.createElement('div');
+    countRow.className = 'library-group-count';
+    const total = items.length;
+    countRow.textContent = total + ' item' + (total === 1 ? '' : 's');
+    libraryUi.detailBody.appendChild(countRow);
+
+    const visible = filterGroupItems(items);
+    const pageCount = Math.max(1, Math.ceil(visible.length / LIBRARY_PAGE_SIZE));
+    libraryState.groupPage = Math.max(1, Math.min(libraryState.groupPage, pageCount));
+    const pageStart = (libraryState.groupPage - 1) * LIBRARY_PAGE_SIZE;
+    const pageItems = visible.slice(pageStart, pageStart + LIBRARY_PAGE_SIZE);
+    const list = document.createElement('div');
+    list.className = 'library-group-list';
+
+    if (total === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'library-detail-meta';
+      empty.textContent = safeConfig.emptyText || 'Nothing here yet.';
+      list.appendChild(empty);
+    } else if (visible.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'library-detail-meta';
+      empty.textContent = 'No items match your search.';
+      list.appendChild(empty);
+    } else {
+      pageItems.forEach((item) => {
+        list.appendChild(renderGroupRow(item, safeConfig.buildItemActions));
+      });
+    }
+
+    libraryUi.detailBody.appendChild(list);
+
+    if (visible.length > 0) {
+      const pagination = document.createElement('nav');
+      pagination.className = 'library-pagination';
+      pagination.setAttribute('aria-label', 'Group pages');
+
+      const previous = document.createElement('button');
+      previous.className = 'library-page-btn';
+      previous.type = 'button';
+      previous.textContent = 'Previous';
+      previous.disabled = libraryState.groupPage <= 1;
+      previous.addEventListener('click', () => {
+        libraryState.groupPage = Math.max(1, libraryState.groupPage - 1);
+        renderActiveDetail();
+      });
+
+      const info = document.createElement('span');
+      info.className = 'library-page-info';
+      info.textContent =
+        'Showing ' +
+        (pageStart + 1) +
+        '–' +
+        Math.min(pageStart + pageItems.length, visible.length) +
+        ' of ' +
+        visible.length;
+
+      const next = document.createElement('button');
+      next.className = 'library-page-btn';
+      next.type = 'button';
+      next.textContent = 'Next';
+      next.disabled = libraryState.groupPage >= pageCount;
+      next.addEventListener('click', () => {
+        libraryState.groupPage = Math.min(pageCount, libraryState.groupPage + 1);
+        renderActiveDetail();
+      });
+
+      pagination.appendChild(previous);
+      pagination.appendChild(info);
+      pagination.appendChild(next);
+      libraryUi.detailBody.appendChild(pagination);
+    }
+  }
+
+  // One compact row inside a group detail list: thumbnail, title, meta, and a
+  // caller-supplied set of action buttons (Open / Copy / Export / Remove).
+  function renderGroupRow(item, buildItemActions) {
+    const row = document.createElement('div');
+    row.className = 'library-group-row';
+    row.dataset.itemId = item.id;
+
+    row.appendChild(createMediaSlot(item, 'library-group-row-media'));
+
+    const main = document.createElement('div');
+    main.className = 'library-group-row-main';
+
+    const title = document.createElement('div');
+    title.className = 'library-group-row-title';
+    title.textContent = item.title || 'Untitled';
+    main.appendChild(title);
+
+    const meta = document.createElement('div');
+    meta.className = 'library-group-row-meta';
+    meta.textContent = buildCardMeta(item);
+    main.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'library-group-row-actions';
+    const actionList =
+      typeof buildItemActions === 'function' ? buildItemActions(item) || [] : [];
+    actionList.forEach((action) => {
+      if (!action) {
+        return;
+      }
+      actions.appendChild(createActionButton(action.label, action.onClick));
+    });
+    main.appendChild(actions);
+
+    row.appendChild(main);
+
+    row.addEventListener('click', (event) => {
+      // Let action buttons handle their own clicks.
+      if (event.target.closest('.library-card-btn')) {
+        return;
+      }
+      openDetail(item.id);
+    });
+
+    return row;
+  }
+
+  function renderChannelDetail(channelItemId) {
+    const channel = getItemById(channelItemId);
+
+    if (!channel) {
+      renderGroupDetail({ missing: true, missingText: 'This channel is no longer in your Library.' });
+      return;
+    }
+
+    const childIds = getChannelChildIds(channelItemId);
+    const children = childIds
+      .map((id) => getItemById(id))
+      .filter(Boolean);
+
+    renderGroupDetail({
+      title: channel.title || 'Channel',
+      subtitle: joinCardBits([
+        savedTranscriptCountLabel(children.length),
+        'Last updated ' + (formatLibraryCardDate(channel.lastScannedAt || channel.lastSavedAt) || '')
+      ]),
+      mediaItem: channel,
+      searchPlaceholder: 'Search this channel…',
+      emptyText: 'No transcripts saved from this channel yet.',
+      items: children,
+      headerActions: [
+        channel.url
+          ? { label: 'Open channel', onClick: () => openItemUrl(channel) }
+          : null,
+        children.length
+          ? { label: 'Export all', onClick: () => exportItemsAsZip(children, channel.title || 'channel') }
+          : null,
+        { label: 'Add to collection', onClick: () => promptMoveToCollection([channel.id]) },
+        { label: 'Delete channel', variant: 'danger', onClick: () => deleteChannel(channel, children) }
+      ],
+      buildItemActions: (item) => [
+        item.url ? { label: 'Open', onClick: () => openItemUrl(item) } : null,
+        item.type === 'video' || item.type === 'short'
+          ? { label: 'Copy', onClick: () => copyItemTranscript(item) }
+          : null,
+        item.type === 'video' || item.type === 'short'
+          ? { label: 'Export', onClick: () => exportItemTranscript(item) }
+          : null,
+        { label: 'Remove', onClick: () => removeVideoFromChannel(item, channel) }
+      ]
+    });
+  }
+
+  function renderCollectionDetail(collectionId) {
+    const collection = libraryState.collections.filter(
+      (entry) => entry && entry.id === collectionId
+    )[0];
+
+    if (!collection) {
+      renderGroupDetail({ missing: true, missingText: 'This collection no longer exists.' });
+      return;
+    }
+
+    const members = libraryState.items.filter(
+      (item) => Array.isArray(item.collectionIds) && item.collectionIds.indexOf(collectionId) !== -1
+    );
+
+    renderGroupDetail({
+      title: collection.name || 'Collection',
+      subtitle: members.length + ' item' + (members.length === 1 ? '' : 's'),
+      searchPlaceholder: 'Search this collection…',
+      emptyText:
+        'This collection is empty. Add videos, playlists, or channels from their “Add to collection” menu.',
+      items: members,
+      headerActions: [
+        members.length
+          ? { label: 'Export all', onClick: () => exportItemsAsZip(members, collection.name || 'collection') }
+          : null,
+        { label: 'Rename', onClick: () => promptRenameCollection(collection) },
+        { label: 'Delete collection', variant: 'danger', onClick: () => confirmDeleteCollection(collection) }
+      ],
+      buildItemActions: (item) => [
+        item.url ? { label: 'Open', onClick: () => openItemUrl(item) } : null,
+        item.type === 'video' || item.type === 'short'
+          ? { label: 'Export', onClick: () => exportItemTranscript(item) }
+          : null,
+        {
+          label: 'Remove',
+          onClick: () => {
+            toggleItemCollection(item.id, collectionId, false);
+            showLibraryToast('Removed from collection.');
+          }
+        }
+      ]
+    });
+  }
+
+  // --- Channel group mutations ---------------------------------------------
+
+  // Deleting one video out of a channel removes only that transcript; the
+  // channel group and its other videos stay put.
+  function removeVideoFromChannel(item, channel) {
+    if (!item) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      'Remove “' + (item.title || 'this video') + '” from this channel? ' +
+        'The transcript will be deleted from your Library.'
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    const store = getLibraryStore();
+    if (!store) {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => store.deleteItem(item.id))
+      .catch(() => {});
+
+    refreshLibraryUi().then(() => showLibraryToast('Removed from channel.'));
+  }
+
+  // Deleting a whole channel asks whether to also delete the saved transcripts
+  // inside it. "Cancel" keeps everything; confirm removes the group + children.
+  function deleteChannel(channel, children) {
+    const store = getLibraryStore();
+    if (!store || !channel) {
+      return;
+    }
+
+    const count = Array.isArray(children) ? children.length : 0;
+    const confirmed = window.confirm(
+      count > 0
+        ? 'Delete the “' + (channel.title || 'channel') + '” channel and its ' +
+            count + ' saved transcript' + (count === 1 ? '' : 's') + '? This cannot be undone.'
+        : 'Delete the “' + (channel.title || 'channel') + '” channel from your Library?'
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    const ids = [channel.id].concat(
+      (Array.isArray(children) ? children : []).map((child) => child.id)
+    );
+
+    libraryReady = libraryReady.catch(() => {});
+    ids.forEach((id) => {
+      libraryReady = libraryReady.then(() => store.deleteItem(id)).catch(() => {});
+    });
+
+    libraryReady = libraryReady
+      .then(() => {
+        closeDetail();
+      })
+      .catch(() => {});
+
+    refreshLibraryUi().then(() => showLibraryToast('Channel deleted.'));
+  }
+
+  // --- Collection lifecycle ------------------------------------------------
+
+  function promptRenameCollection(collection) {
+    if (!collection) {
+      return;
+    }
+
+    openPrompt({
+      title: 'Rename collection',
+      value: collection.name || '',
+      placeholder: 'Collection name',
+      confirmLabel: 'Rename',
+      onConfirm: (value) => renameCollectionById(collection.id, value)
+    });
+  }
+
+  function renameCollectionById(collectionId, name) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer || typeof organizer.renameCollection !== 'function') {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => organizer.renameCollection(collectionId, name))
+      .catch(() => {});
+
+    refreshLibraryUi().then(() => showLibraryToast('Collection renamed.'));
+  }
+
+  function confirmDeleteCollection(collection) {
+    const organizer = getLibraryOrganizer();
+
+    if (!organizer || !collection) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      'Delete the “' + (collection.name || 'collection') + '” collection?\n\n' +
+        'This only deletes the collection. Your saved transcripts stay in your Library.'
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    libraryReady = libraryReady
+      .catch(() => {})
+      .then(() => organizer.deleteCollection(collection.id))
+      .then(() => {
+        if (
+          libraryState.detailMode === 'collection' &&
+          libraryState.detailGroupId === collection.id
+        ) {
+          closeDetail();
+        }
+      })
+      .catch(() => {});
+
+    refreshLibraryUi().then(() => showLibraryToast('Collection deleted.'));
+  }
+
+  // Exports a set of library items as a single ZIP of .txt transcripts. Items
+  // without stored transcript text (playlist/channel parents) are skipped.
+  async function exportItemsAsZip(items, baseName) {
+    const exportHelpers = window.YTTranscriptExport;
+    const JSZip = window.JSZip;
+    const candidates = (Array.isArray(items) ? items : []).filter(
+      (item) => item && (item.type === 'video' || item.type === 'short')
+    );
+
+    if (!exportHelpers || typeof exportHelpers.createSafeFileName !== 'function') {
+      showLibraryToast('Export is not available here.');
+      return;
+    }
+
+    if (candidates.length === 0) {
+      showLibraryToast('No transcripts to export in here yet.');
+      return;
+    }
+
+    if (typeof JSZip !== 'function') {
+      // Fall back to exporting each transcript individually.
+      for (const item of candidates) {
+        await exportItemTranscript(item);
+      }
+      return;
+    }
+
+    const zip = new JSZip();
+    const usedNames = {};
+    let exportedCount = 0;
+
+    // Hydrate one transcript at a time. The Library grid keeps metadata only,
+    // and this avoids a second all-transcripts-in-memory array during export.
+    for (const item of candidates) {
+      const fullItem = await loadFullLibraryItem(item);
+
+      if (!fullItem || !fullItem.transcriptText) {
+        continue;
+      }
+
+      let name = exportHelpers.createSafeFileName(fullItem.title || 'transcript', 'txt');
+      // Guard against duplicate file names within the ZIP.
+      if (usedNames[name]) {
+        usedNames[name] += 1;
+        name = name.replace(/\.txt$/i, '') + '-' + usedNames[name] + '.txt';
+      } else {
+        usedNames[name] = 1;
+      }
+      zip.file(name, fullItem.transcriptText);
+      exportedCount += 1;
+    }
+
+    if (exportedCount === 0) {
+      showLibraryToast('No transcripts to export in here yet.');
+      return;
+    }
+
+    const zipName = exportHelpers.createSafeFileName(baseName || 'transcripts', 'zip');
+
+    zip
+      .generateAsync({ type: 'blob', compression: 'DEFLATE' })
+      .then((blob) => {
+        if (typeof exportHelpers.downloadBlobWithChromeDownloads === 'function') {
+          return exportHelpers.downloadBlobWithChromeDownloads(zipName, blob, {
+            chromeApi: chrome,
+            urlApi: URL
+          });
+        }
+
+        if (typeof exportHelpers.downloadBlobFile === 'function') {
+          exportHelpers.downloadBlobFile(zipName, blob, document);
+        }
+
+        return null;
+      })
+      .then(() => {
+        showLibraryToast('Exported ' + exportedCount + ' transcripts.');
+      })
+      .catch(() => {
+        showLibraryToast('Export failed.');
+      });
+  }
+
   // --- Tags + collections mutations ---------------------------------------
 
   function removeTagFromItem(itemId, tagId) {
@@ -4564,19 +6109,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function bulkExportSelected() {
     const ids = getSelectedIds();
-    let exported = 0;
+    const items = ids
+      .map((itemId) => getItemById(itemId))
+      .filter((item) => item && (item.type === 'video' || item.type === 'short'));
 
-    ids.forEach((itemId) => {
-      const item = getItemById(itemId);
-      if (item && (item.type === 'video' || item.type === 'short') && item.transcriptText) {
-        exportItemTranscript(item);
-        exported += 1;
-      }
-    });
-
-    if (exported === 0) {
+    if (items.length === 0) {
       showLibraryToast('Selected items have no exportable transcript text.');
+      return;
     }
+
+    exportItemsAsZip(items, 'scribedock-selected');
   }
 
   // --- Prompt modal --------------------------------------------------------
@@ -4682,7 +6224,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     libraryReady = libraryReady
       .catch(() => {})
-      .then(() => store.getAllItems())
+      .then(() => getLibraryItemSummaries(store))
       .then((items) => {
         const safeItems = Array.isArray(items) ? items : [];
         const counts = window.YTTranscriptLibrarySearch &&
@@ -4955,6 +6497,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (libraryUi.searchInput) {
     libraryUi.searchInput.addEventListener('input', (event) => {
       libraryState.query = event.target.value || '';
+      libraryState.page = 1;
       renderLibraryGrid();
     });
   }
@@ -4967,6 +6510,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       libraryState.filter = button.getAttribute('data-library-filter') || 'all';
+      libraryState.page = 1;
 
       Array.prototype.forEach.call(
         libraryUi.filters.querySelectorAll('[data-library-filter]'),
@@ -4984,7 +6528,28 @@ document.addEventListener('DOMContentLoaded', () => {
   if (libraryUi.sortSelect) {
     libraryUi.sortSelect.addEventListener('change', (event) => {
       libraryState.sort = event.target.value || 'newest';
+      libraryState.page = 1;
       renderLibraryGrid();
+    });
+  }
+
+  if (libraryUi.pagePrev) {
+    libraryUi.pagePrev.addEventListener('click', () => {
+      libraryState.page = Math.max(1, libraryState.page - 1);
+      renderLibraryGrid();
+      if (libraryUi.body) {
+        libraryUi.body.scrollTop = 0;
+      }
+    });
+  }
+
+  if (libraryUi.pageNext) {
+    libraryUi.pageNext.addEventListener('click', () => {
+      libraryState.page += 1;
+      renderLibraryGrid();
+      if (libraryUi.body) {
+        libraryUi.body.scrollTop = 0;
+      }
     });
   }
 
@@ -5018,6 +6583,10 @@ document.addEventListener('DOMContentLoaded', () => {
         deleteItems(ids);
       }
     });
+  }
+
+  if (libraryUi.collectionsCreate) {
+    libraryUi.collectionsCreate.addEventListener('click', () => promptNewCollection([]));
   }
 
   if (libraryUi.detailBack) {

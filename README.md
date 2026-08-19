@@ -51,6 +51,24 @@ This project does not require a build step for local development. Chrome reads t
 npm test
 ```
 
+### Optional Local Code Graph
+
+Graphify can build an ignored, local-only map of the code for faster
+architecture and change-impact questions:
+
+```bash
+uv tool install "graphifyy==0.9.26"
+graphify extract . --code-only
+graphify query "which files implement Library storage and collections?"
+graphify update .
+```
+
+The `--code-only` build uses local syntax-tree parsing and does not send source
+files to an LLM. No Graphify hook, skill, MCP server, or watcher is required.
+Treat graph results as navigation hints and verify them against the source:
+dynamic Chrome runtime messages and manifest-wired scripts may not appear as
+connected paths.
+
 Main project folders:
 
 - `src/` - extension source files

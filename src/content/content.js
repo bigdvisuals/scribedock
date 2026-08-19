@@ -16,12 +16,14 @@
   var STATE_RESPONSE_METADATA_WAIT_MS = 650;
   var STORAGE_OPERATION_TIMEOUT_MS = 500;
   var NATIVE_TRANSCRIPT_FALLBACK_TIMEOUT_MS = 8000;
-  var CHANNEL_SCAN_DELAY_MS = 1000;
+  var CHANNEL_SCAN_DELAY_MS = 400;
+  var CHANNEL_SCAN_CONCURRENCY = 3;
   var CHANNEL_DOM_QUIET_MS = 650;
   var CHANNEL_READY_TIMEOUT_MS = 9000;
   var CHANNEL_LOW_COUNT_RETRY_MS = 1000;
   var CHANNEL_FALLBACK_RECHECK_MS = 500;
-  var PLAYLIST_SCAN_DELAY_MS = 1000;
+  var PLAYLIST_SCAN_DELAY_MS = 400;
+  var PLAYLIST_SCAN_CONCURRENCY = 3;
   var URL_CHANGE_FALLBACK_INTERVAL_MS = 500;
   var CHANNEL_WAITING_MESSAGE = "Channel detected - waiting for videos to load...";
   var CHANNEL_TIMEOUT_MESSAGE =
@@ -65,6 +67,7 @@
   var lastChannelReadinessDiagnosticSignature = "";
   var playlistScanRequestId = 0;
   var playlistScanState = createInitialPlaylistScanState();
+  var urlChangeFallbackIntervalId = null;
 
   function getYouTubeHelpers() {
     return window.YTTranscriptYouTube;
@@ -805,6 +808,7 @@
       isYouTubePage: context.isYouTubePage,
       channelTab: context.channelTab,
       currentUrl: window.location.href,
+      channelIdFromUrl: context.channelId || "",
       channelHandleFromUrl: context.channelHandle || "",
       channelUrl: channelScanState.channelUrl,
       channelNameFromDom: channelPageState.channelName || "",
@@ -826,6 +830,7 @@
       mode: context.mode,
       channelTab: context.channelTab,
       currentUrl: window.location.href,
+      channelIdFromUrl: context.channelId || "",
       channelHandleFromUrl: context.channelHandle || "",
       channelUrl: channelScanState.channelUrl,
       channelNameFromDom: channelPageState.channelName || "",
@@ -852,10 +857,36 @@
     };
   }
 
-  function buildChannelExportDataResponse() {
+  // Builds the successes payload for an export-data response. Full transcript
+  // rows are heavy (a whole channel's worth can be tens of MB), so callers that
+  // only need counts/ids pass metaOnly, and the ZIP flow pages through slices
+  // with offset/limit instead of cloning every transcript into one message.
+  function buildExportSuccessesSlice(successes, options) {
+    var safeOptions = options || {};
+    var offset = Number.isInteger(safeOptions.offset) ? Math.max(0, safeOptions.offset) : 0;
+    var limit = Number.isInteger(safeOptions.limit) ? Math.max(0, safeOptions.limit) : successes.length;
+    var slice = offset === 0 && limit >= successes.length
+      ? successes.slice()
+      : successes.slice(offset, offset + limit);
+
+    if (!safeOptions.metaOnly) {
+      return slice;
+    }
+
+    return slice.map(function stripTranscriptRows(video) {
+      var copy = Object.assign({}, video);
+
+      delete copy.rows;
+
+      return copy;
+    });
+  }
+
+  function buildChannelExportDataResponse(options) {
     var context = getPageContext();
 
     return {
+      channelId: context.channelId || "",
       channelUrl: channelScanState.channelUrl,
       channelName: channelScanState.channelName,
       channelAvatarUrl: channelScanState.channelAvatarUrl,
@@ -864,7 +895,8 @@
       discoveredCount: channelScanState.discoveredVideos.length,
       preferredTranscriptLanguage:
         channelScanState.preferredTranscriptLanguage || "",
-      successes: channelScanState.successes.slice(),
+      successCount: channelScanState.successes.length,
+      successes: buildExportSuccessesSlice(channelScanState.successes, options),
       failures: channelScanState.failures.slice(),
     };
   }
@@ -898,7 +930,7 @@
     };
   }
 
-  function buildPlaylistExportDataResponse() {
+  function buildPlaylistExportDataResponse(options) {
     return {
       playlistUrl: playlistScanState.playlistUrl,
       playlistTitle: playlistScanState.playlistTitle,
@@ -909,7 +941,8 @@
       discoveredCount: playlistScanState.discoveredVideos.length,
       preferredTranscriptLanguage:
         playlistScanState.preferredTranscriptLanguage || "",
-      successes: playlistScanState.successes.slice(),
+      successCount: playlistScanState.successes.length,
+      successes: buildExportSuccessesSlice(playlistScanState.successes, options),
       failures: playlistScanState.failures.slice(),
     };
   }
@@ -971,6 +1004,7 @@
     var trackSource;
     var preferredLanguageCode = "";
     var selectedTrack;
+    var loadedTrack;
     var result;
 
     if (
@@ -1035,10 +1069,12 @@
       };
     }
 
+    loadedTrack = result.track || selectedTrack;
+
     return {
       ok: true,
       rows: result.rows,
-      transcriptLanguage: getTrackDisplayLabel(selectedTrack),
+      transcriptLanguage: getTrackDisplayLabel(loadedTrack),
       source: result.source || trackSource.source || "",
     };
   }
@@ -1052,6 +1088,7 @@
 
     await channel.runChannelScanQueue(channelScanState, {
       fetchTranscript: fetchChannelTranscript,
+      concurrency: CHANNEL_SCAN_CONCURRENCY,
       delay: function delayBetweenVideos() {
         return delay(CHANNEL_SCAN_DELAY_MS);
       },
@@ -1235,6 +1272,7 @@
 
     await playlist.runPlaylistScanQueue(playlistScanState, {
       fetchTranscript: fetchPlaylistTranscript,
+      concurrency: PLAYLIST_SCAN_CONCURRENCY,
       delay: function delayBetweenVideos() {
         return delay(PLAYLIST_SCAN_DELAY_MS);
       },
@@ -1900,17 +1938,28 @@
     currentMetadataPromise = (async function loadVideoMetadata() {
       var metadata;
 
-      if (
-        helpers &&
-        typeof helpers.waitForVideoMetadata === "function"
-      ) {
-        metadata = await helpers.waitForVideoMetadata(videoId, previousTitle, {
-          document: document,
-          getPlayerResponse: function getPlayerResponse() {
-            return window.ytInitialPlayerResponse || null;
-          },
-        });
-      } else {
+      // buildTranscriptStateResponse reports status "loading" until metadata
+      // lands, so this promise must always settle with a usable title — a
+      // rejection here would park the side panel on "loading" until its
+      // watchdog shows a false timeout.
+      try {
+        if (
+          helpers &&
+          typeof helpers.waitForVideoMetadata === "function"
+        ) {
+          metadata = await helpers.waitForVideoMetadata(videoId, previousTitle, {
+            document: document,
+            getPlayerResponse: function getPlayerResponse() {
+              return window.ytInitialPlayerResponse || null;
+            },
+          });
+        } else {
+          metadata = {
+            title: "",
+            channelName: "",
+          };
+        }
+      } catch (error) {
         metadata = {
           title: "",
           channelName: "",
@@ -1994,6 +2043,8 @@
     var safeOptions = options || {};
     var transcript = getTranscriptHelpers();
     var selectedTrack = getSelectedTrack();
+    var loadedTrack;
+    var loadedTrackIndex;
     var requestId = transcriptRequestId + 1;
     var requestVideoId = currentVideoId;
     var baseFetchFn = window.fetch ? window.fetch.bind(window) : null;
@@ -2033,6 +2084,7 @@
       }
 
       logTranscriptDebug("Selected video ID: " + (requestVideoId || "unknown"));
+      logTranscriptDebug("Caption track count: " + currentCaptionTracks.length);
       logTranscriptDebug("Selected track index: " + currentSelectedTrackIndex);
       logTranscriptDebug(
         "Caption track source: " + (currentCaptionSource || "unknown"),
@@ -2047,6 +2099,9 @@
           '", ' +
           'kind="' +
           (selectedTrack.kind || "unknown") +
+          '", ' +
+          'vssId="' +
+          (selectedTrack.vssId || "unknown") +
           '"',
       );
       logTranscriptDebug(
@@ -2093,7 +2148,7 @@
           "source=" + ((result && result.source) || "unknown"),
         );
 
-        if (requestId !== transcriptRequestId) {
+        if (isTranscriptRequestStale(requestId, requestVideoId)) {
           return null;
         }
 
@@ -2103,6 +2158,17 @@
           currentTranscriptRows = [];
           notifyRuntime({ type: "YT_TRANSCRIPT_STATE_CHANGED" });
           return null;
+        }
+
+        loadedTrack = result.track || selectedTrack;
+        loadedTrackIndex = currentCaptionTracks.indexOf(loadedTrack);
+
+        if (loadedTrackIndex !== -1 && loadedTrackIndex !== currentSelectedTrackIndex) {
+          currentSelectedTrackIndex = loadedTrackIndex;
+          currentSelectionMode = currentSelectionMode === "preferred" ? "fallback" : currentSelectionMode;
+          currentLanguageNotice = "Selected caption track could not load. Showing " + getTrackDisplayLabel(loadedTrack) + ".";
+          selectedTrack = loadedTrack;
+          cacheKey = getCacheKeyForTrack(requestVideoId, selectedTrack);
         }
 
         currentTranscriptStatus = "loaded";
@@ -2122,7 +2188,7 @@
         notifyRuntime({ type: "YT_TRANSCRIPT_STATE_CHANGED" });
         return result;
       } catch (error) {
-        if (requestId !== transcriptRequestId) {
+        if (isTranscriptRequestStale(requestId, requestVideoId)) {
           return null;
         }
 
@@ -2545,6 +2611,10 @@
       AVAILABILITY_TIMEOUT_MS,
       "Transcript availability check timed out",
     );
+    // The wrapper below can return before awaiting this promise (stale
+    // request); keep its rejection observed so it never surfaces as an
+    // unhandled rejection.
+    availabilityPromise.catch(function ignoreStaleAvailabilityError() {});
 
     currentPrefetchPromise = (async function prefetchTranscript() {
       var result;
@@ -2569,7 +2639,10 @@
 
         await applyTranscriptAvailabilityResult({
           status: "failed",
-          message: "Transcript detection failed",
+          message:
+            error && error.message
+              ? "Transcript detection failed: " + error.message
+              : "Transcript detection failed",
           tracks: [],
           languages: [],
         });
@@ -2795,7 +2868,27 @@
       "yt-transcript-helper-location-change",
       handlePossibleNavigation,
     );
-    window.setInterval(handlePossibleNavigation, URL_CHANGE_FALLBACK_INTERVAL_MS);
+    urlChangeFallbackIntervalId = window.setInterval(
+      handlePossibleNavigation,
+      URL_CHANGE_FALLBACK_INTERVAL_MS,
+    );
+  }
+
+  function removeNavigationListeners() {
+    window.removeEventListener("popstate", handlePossibleNavigation);
+    window.removeEventListener("yt-navigate-finish", handleYouTubeNavigationFinish);
+    document.removeEventListener("yt-navigate-finish", handleYouTubeNavigationFinish);
+    window.removeEventListener("yt-page-data-updated", handleYouTubeNavigationFinish);
+    document.removeEventListener("yt-page-data-updated", handleYouTubeNavigationFinish);
+    window.removeEventListener(
+      "yt-transcript-helper-location-change",
+      handlePossibleNavigation,
+    );
+
+    if (urlChangeFallbackIntervalId) {
+      window.clearInterval(urlChangeFallbackIntervalId);
+      urlChangeFallbackIntervalId = null;
+    }
   }
 
   function buildTranscriptStateResponse() {
@@ -2857,7 +2950,7 @@
     } catch (error) {}
   }
 
-  chrome.runtime.onMessage.addListener(function handleMessage(message, sender, sendResponse) {
+  function handleRuntimeMessage(message, sender, sendResponse) {
     if (!message) return;
 
     if (message.type === "PING") {
@@ -2886,7 +2979,11 @@
     }
 
     if (message.type === "GET_CHANNEL_EXPORT_DATA") {
-      sendResponse(buildChannelExportDataResponse());
+      sendResponse(buildChannelExportDataResponse({
+        metaOnly: message.metaOnly === true,
+        offset: message.offset,
+        limit: message.limit,
+      }));
       return true;
     }
 
@@ -2907,7 +3004,11 @@
     }
 
     if (message.type === "GET_PLAYLIST_EXPORT_DATA") {
-      sendResponse(buildPlaylistExportDataResponse());
+      sendResponse(buildPlaylistExportDataResponse({
+        metaOnly: message.metaOnly === true,
+        offset: message.offset,
+        limit: message.limit,
+      }));
       return true;
     }
 
@@ -2927,12 +3028,33 @@
     }
 
     if (message.type === "GET_TRANSCRIPT_STATE") {
+      // Always answer: a dropped response makes the side panel treat the page
+      // as disconnected. Even if the fast-settle helpers fail, the current
+      // state snapshot is still valid.
       Promise.all([
         settleFastCacheForStateResponse(),
         settleFastMetadataForStateResponse(),
-      ]).then(function sendStateResponse() {
-        sendResponse(buildTranscriptStateResponse());
-      });
+      ])
+        .catch(function ignoreSettleErrors() {})
+        .then(function sendStateResponse() {
+          var response;
+
+          try {
+            response = buildTranscriptStateResponse();
+          } catch (error) {
+            response = {
+              videoId: currentVideoId,
+              status: "error",
+              error: "Failed to read transcript state",
+              rows: [],
+              tracks: [],
+            };
+          }
+
+          try {
+            sendResponse(response);
+          } catch (error) {}
+        });
       return true;
     }
 
@@ -2962,10 +3084,24 @@
       return true;
     }
 
-  });
+  }
 
-  listenForYouTubeNavigation();
-  handleChannelNavigationForCurrentUrl("initial");
-  handlePlaylistNavigationForCurrentUrl("initial");
-  renderForCurrentPage();
+  try {
+    chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+    listenForYouTubeNavigation();
+    handleChannelNavigationForCurrentUrl("initial");
+    handlePlaylistNavigationForCurrentUrl("initial");
+    renderForCurrentPage();
+  } catch (error) {
+    // If bootstrap fails, unregister everything this copy installed and clear
+    // the single-run sentinel so the side panel's recovery injection can run a
+    // fresh copy without duplicate listeners racing to answer messages.
+    try {
+      chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
+      removeNavigationListeners();
+    } catch (cleanupError) {}
+
+    window.__YT_TRANSCRIPT_EXTENSION_ACTIVE__ = false;
+    throw error;
+  }
 })();

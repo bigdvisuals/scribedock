@@ -432,7 +432,9 @@ test("every library mutation refreshes the shared UI (counts + badge)", () => {
   const body = sidePanelScript.slice(start, start + 500);
   assert.match(body, /loadLibraryItems\(\)/);
   assert.match(body, /renderLibraryMaintenanceSummary\(\)/);
-  assert.match(body, /renderDetail\(libraryState\.detailItemId\)/);
+  // The refresh re-renders whichever detail screen is open (item, channel, or
+  // collection) via the shared dispatcher.
+  assert.match(body, /renderActiveDetail\(\)/);
 });
 
 test("the Library tab badge hides at zero and updates after mutations", () => {

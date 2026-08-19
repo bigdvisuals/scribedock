@@ -171,6 +171,32 @@
     return "";
   }
 
+  function getChannelIdFromUrl(urlValue) {
+    var url;
+    var pathParts;
+    var candidate;
+
+    if (!isYouTubeUrl(urlValue)) {
+      return "";
+    }
+
+    try {
+      url = new URL(urlValue);
+    } catch (error) {
+      return "";
+    }
+
+    pathParts = url.pathname.split("/").filter(Boolean);
+
+    if (pathParts[0] !== "channel" || pathParts.length < 2) {
+      return "";
+    }
+
+    candidate = decodeURIComponent(pathParts[1]);
+
+    return /^UC[a-zA-Z0-9_-]{22}$/.test(candidate) ? candidate : "";
+  }
+
   function getChannelTabFromUrl(urlValue) {
     var url;
     var pathParts;
@@ -266,12 +292,19 @@
     }
 
     if (isSupportedYouTubeChannelUrl(urlValue)) {
-      return {
+      var channelId = getChannelIdFromUrl(urlValue);
+      var channelContext = {
         mode: "CHANNEL_MODE",
         isYouTubePage: true,
         channelTab: getChannelTabFromUrl(urlValue),
         channelHandle: getChannelHandleFromUrl(urlValue)
       };
+
+      if (channelId) {
+        channelContext.channelId = channelId;
+      }
+
+      return channelContext;
     }
 
     return {
@@ -282,6 +315,7 @@
 
   var api = {
     getChannelHandleFromUrl: getChannelHandleFromUrl,
+    getChannelIdFromUrl: getChannelIdFromUrl,
     getPageContextFromUrl: getPageContextFromUrl,
     getChannelTabFromUrl: getChannelTabFromUrl,
     getPlaylistIdFromUrl: getPlaylistIdFromUrl,

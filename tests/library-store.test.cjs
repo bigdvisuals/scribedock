@@ -45,6 +45,53 @@ test("saving a video creates a library item record", async () => {
   assert.equal(items[0].transcriptText, "hello world");
 });
 
+test("getAllItemSummaries returns metadata without transcript bodies", async () => {
+  const store = createStore();
+
+  await store.saveTranscriptItem(createVideoRecord());
+
+  const summaries = await store.getAllItemSummaries();
+
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0].id, "video:dQw4w9WgXcQ");
+  assert.equal(summaries[0].videoId, "dQw4w9WgXcQ");
+  assert.equal(summaries[0].title, "How AI Agents Work");
+  // The whole point of the crash fix: transcript text must NOT be hydrated by
+  // the status/count read path.
+  assert.equal(summaries[0].transcriptText, undefined);
+  assert.equal(summaries[0].rows, undefined);
+
+  // getAllItems still returns full bodies for the dashboard/detail views.
+  const full = await store.getAllItems();
+  assert.equal(full[0].transcriptText, "hello world");
+});
+
+test("getAllItemSummaries uses the adapter summary reader instead of full getAll", async () => {
+  const memory = libraryStore.createMemoryAdapter();
+  let summaryReads = 0;
+  const adapter = Object.assign({}, memory, {
+    getAll(storeName) {
+      if (storeName === "libraryItems") {
+        throw new Error("full library read should not run");
+      }
+
+      return memory.getAll(storeName);
+    },
+    getAllSummaries(storeName) {
+      summaryReads += 1;
+      return memory.getAllSummaries(storeName);
+    }
+  });
+  const store = libraryStore.createLibraryStore({ adapter });
+
+  await store.saveTranscriptItem(createVideoRecord({ transcriptText: "x".repeat(10000) }));
+  const summaries = await store.getAllItemSummaries();
+
+  assert.equal(summaryReads, 1);
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0].transcriptText, undefined);
+});
+
 test("saving the same video again upserts instead of duplicating", async () => {
   const store = createStore();
 
@@ -131,4 +178,49 @@ test("mergeFormats dedupes and lowercases", () => {
     libraryStore.mergeFormats(["TXT", "md"], ["md", "json"]),
     ["txt", "md", "json"]
   );
+});
+
+test("channel-sourced fields survive a save and re-save", async () => {
+  const store = createStore();
+
+  await store.saveTranscriptItem(
+    createVideoRecord({
+      sourceType: "channel",
+      channelItemId: "channel:UC123456789012345678901",
+      channelName: "MrBeast"
+    })
+  );
+
+  // Re-saving the same video (e.g. a second channel scan) must not drop the
+  // grouping fields that keep it out of the top-level grid.
+  await store.saveTranscriptItem(
+    createVideoRecord({
+      sourceType: "channel",
+      channelItemId: "channel:UC123456789012345678901"
+    })
+  );
+
+  const saved = await store.getItem("video:dQw4w9WgXcQ");
+  assert.equal(saved.sourceType, "channel");
+  assert.equal(saved.channelItemId, "channel:UC123456789012345678901");
+  assert.equal(saved.saveCount, 2);
+});
+
+test("mergeSavedItem keeps sourceType when re-saving without it", () => {
+  const existing = libraryStore.mergeSavedItem(
+    null,
+    { id: "video:a", type: "video", sourceType: "channel", channelItemId: "channel:x" },
+    "2026-07-02T00:00:00.000Z"
+  );
+
+  // A later save that omits sourceType should not clobber the stored value.
+  const merged = libraryStore.mergeSavedItem(
+    existing,
+    { id: "video:a", type: "video", title: "Updated" },
+    "2026-07-02T01:00:00.000Z"
+  );
+
+  assert.equal(merged.sourceType, "channel");
+  assert.equal(merged.channelItemId, "channel:x");
+  assert.equal(merged.title, "Updated");
 });
