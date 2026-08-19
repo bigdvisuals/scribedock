@@ -18,6 +18,8 @@ It is built as a Manifest V3 Chrome extension with plain JavaScript, HTML, and C
 - Search transcript rows while watching a video
 - Copy transcript text to the clipboard
 - Export transcripts as TXT, Markdown, or JSON
+- Remember saved transcripts in a private local Library dashboard with search, filters, favorites, tags, and collections
+- See what is already saved for a video, Short, playlist, or channel, and download only what is new
 - Scan supported playlist and channel pages for transcript export workflows
 - Open a short welcome guide on first install so new users know what to do next
 - Handle YouTube single-page navigation without stale transcript rows
@@ -48,6 +50,24 @@ This project does not require a build step for local development. Chrome reads t
 ```bash
 npm test
 ```
+
+### Optional Local Code Graph
+
+Graphify can build an ignored, local-only map of the code for faster
+architecture and change-impact questions:
+
+```bash
+uv tool install "graphifyy==0.9.26"
+graphify extract . --code-only
+graphify query "which files implement Library storage and collections?"
+graphify update .
+```
+
+The `--code-only` build uses local syntax-tree parsing and does not send source
+files to an LLM. No Graphify hook, skill, MCP server, or watcher is required.
+Treat graph results as navigation hints and verify them against the source:
+dynamic Chrome runtime messages and manifest-wired scripts may not appear as
+connected paths.
 
 Main project folders:
 

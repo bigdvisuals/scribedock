@@ -178,7 +178,8 @@ test("side panel shows a one-time post-download support nudge safely", () => {
   );
   assert.match(supportNudgeMarkup, /aria-label="Suggest an idea or support ScribeDock on Ko-fi"/);
   assert.match(supportNudgeMarkup, /id="btn-support-nudge-dismiss"[\s\S]*>Not now<\/button>/);
-  assert.doesNotMatch(sidePanelHtml, /role="dialog"/);
+  // The support nudge itself must stay a polite status region, not a modal dialog.
+  assert.doesNotMatch(supportNudgeMarkup, /role="dialog"/);
 
   assert.match(sidePanelScript, /const SUPPORT_NUDGE_DOWNLOAD_THRESHOLD = 2;/);
   assert.match(sidePanelScript, /const SUPPORT_NUDGE_STORAGE_KEY = 'scribedockSupportNudge';/);
@@ -479,6 +480,103 @@ test("side panel keeps search rendering stable between state refreshes", () => {
   );
 });
 
+test("background refreshes preserve an already-loaded transcript instead of showing Retry", () => {
+  const preserveStart = sidePanelScript.indexOf("function canPreserveLoadedTranscript(loadContext)");
+  const preserveBody = sidePanelScript.slice(preserveStart, preserveStart + 700);
+  const loadStart = sidePanelScript.indexOf("async function loadTranscriptStateInner(options = {})");
+  const loadBody = sidePanelScript.slice(loadStart, loadStart + 6500);
+  const scheduleStart = sidePanelScript.indexOf("function scheduleStateRefresh(loadId, loadContext, refreshOptions = {})");
+  const scheduleBody = sidePanelScript.slice(scheduleStart, scheduleStart + 1400);
+
+  assert.ok(preserveStart >= 0, "loaded transcript preservation guard exists");
+  assert.match(preserveBody, /sidePanelState\.status === 'loaded'/);
+  assert.match(preserveBody, /sidePanelState\.rows\.length > 0/);
+  assert.match(loadBody, /options\.preserveState && canPreserveLoadedTranscript\(loadContext\)/);
+  assert.match(scheduleBody, /if \(canPreserveLoadedTranscript\(loadContext\)\) \{\s*return;/);
+});
+
+test("side panel extends the loading deadline while the content script reports progress", () => {
+  // Must stay above the content script's worst-case retry + pipeline budget.
+  assert.match(sidePanelScript, /const MAX_ACTIVE_LOADING_MS = 60000;/);
+  // A load that has already had a reply keeps the long deadline even if a
+  // later message is dropped.
+  assert.match(
+    sidePanelScript,
+    /const contentAlive = contentAliveForLoad \|\| refreshOptions\.contentAlive === true;/,
+  );
+  assert.match(
+    sidePanelScript,
+    /const deadlineMs = contentAlive \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS;/,
+  );
+  // Every progressing content-script status must use the extended deadline.
+  assert.match(
+    sidePanelScript,
+    /state\.status === 'loading' \|\| state\.status === 'checking' \|\| !state\.status\) \{\s*scheduleStateRefresh\(loadId, loadContext, \{ contentAlive: true \}\);/,
+  );
+  assert.match(
+    sidePanelScript,
+    /'Loading transcript\.\.\.' : 'Checking\.\.\.';\s*showState\('loading'\);\s*scheduleStateRefresh\(loadId, loadContext, \{ contentAlive: true \}\);/,
+  );
+});
+
+test("side panel Retry forces the content script to redo the work", () => {
+  assert.match(sidePanelScript, /function retryTranscriptLoad/);
+  assert.match(sidePanelScript, /type: 'RELOAD_TRANSCRIPT'/);
+  // Retry must re-anchor the load clock, or the watchdog fires ~immediately
+  // because loadStartedAt still points at the failed load.
+  const retryStart = sidePanelScript.indexOf("async function retryTranscriptLoad()");
+  const retryBody = sidePanelScript.slice(retryStart, retryStart + 900);
+
+  assert.ok(retryStart >= 0, "retryTranscriptLoad exists");
+  assert.match(retryBody, /loadStartedAt = Date\.now\(\);/);
+  assert.match(retryBody, /contentAliveForLoad = false;/);
+  assert.match(retryBody, /loadTranscriptState\(/);
+});
+
+test("side panel loading watchdog is anchored to the load start, not each tick", () => {
+  const showStateStart = sidePanelScript.indexOf("function showState(stateName)");
+  const showStateBody = sidePanelScript.slice(showStateStart, showStateStart + 1800);
+
+  assert.ok(showStateStart >= 0, "showState exists");
+  assert.match(showStateBody, /contentAliveForLoad \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS/);
+  assert.match(showStateBody, /const elapsedMs = Date\.now\(\) - loadStartedAt;/);
+  assert.match(showStateBody, /Math\.max\(1000, watchdogDeadlineMs - elapsedMs\)/);
+  assert.match(showStateBody, /\}, remainingMs\);/);
+});
+
+test("side panel retries transient connection misses instead of failing instantly", () => {
+  // A null GET_TRANSCRIPT_STATE response on a fresh load schedules a retry.
+  assert.match(
+    sidePanelScript,
+    /elements\.status\.textContent = 'Connecting to the YouTube page\.\.\.';\s*showState\('loading'\);\s*scheduleStateRefresh\(loadId, loadContext, \{\s*failureMessage: 'Could not connect to YouTube page\. Please refresh\.'/,
+  );
+  // Channel and playlist context misses retry as well.
+  assert.match(
+    sidePanelScript,
+    /failureMessage: 'Could not connect to this YouTube channel page\. Please refresh\.'/,
+  );
+  assert.match(
+    sidePanelScript,
+    /failureMessage: 'Could not connect to this YouTube playlist page\. Please refresh\.'/,
+  );
+});
+
+test("side panel tab messages cannot hang forever on a silent port", () => {
+  assert.match(sidePanelScript, /const TAB_MESSAGE_TIMEOUT_MS = 10000;/);
+  const sendStart = sidePanelScript.indexOf("function sendMessageToTab(message, tabId = currentTabId, timeoutMs = TAB_MESSAGE_TIMEOUT_MS)");
+  const sendBody = sidePanelScript.slice(sendStart, sendStart + 1400);
+
+  assert.ok(sendStart >= 0, "sendMessageToTab exists");
+  assert.match(sendBody, /setTimeout\(\(\) => settle\(null\), timeoutMs\)/);
+  assert.match(sendBody, /clearTimeout\(timeoutId\)/);
+  // ZIP part paging uses the extended timeout and fails loudly on a lost part.
+  assert.match(sidePanelScript, /const ZIP_PART_MESSAGE_TIMEOUT_MS = 60000;/);
+  assert.match(
+    sidePanelScript,
+    /Lost connection to the YouTube tab while collecting transcripts\. Please try again\./,
+  );
+});
+
 test("side panel keeps zero-duration transcript rows highlightable", () => {
   assert.match(sidePanelScript, /function getRowEndSeconds/);
   assert.match(
@@ -639,7 +737,7 @@ test("side panel renders playlist mode with separate controls", () => {
   assert.match(sidePanelHtml, /id="btn-cancel-playlist-operation"/);
   assert.match(sidePanelHtml, /id="btn-download-playlist-zip"/);
   assert.match(sidePanelHtml, /id="bulk-export-format"/);
-  assert.match(sidePanelHtml, />Download playlist ZIP</);
+  assert.match(sidePanelHtml, />Download transcripts ZIP</);
   assert.match(sidePanelScript, /function renderPlaylistMode/);
   assert.match(sidePanelScript, /urlContext\.mode === 'PLAYLIST_MODE'/);
   assert.match(sidePanelScript, /showState\('playlist'\)/);
@@ -647,7 +745,7 @@ test("side panel renders playlist mode with separate controls", () => {
   assert.match(sidePanelScript, /SCAN_PLAYLIST_TRANSCRIPTS/);
   assert.match(sidePanelScript, /CANCEL_PLAYLIST_OPERATION/);
   assert.match(sidePanelScript, /GET_PLAYLIST_EXPORT_DATA/);
-  assert.match(sidePanelScript, /Download playlist ZIP/);
+  assert.match(sidePanelScript, /Download \$\{successCount\} \$\{readyWord\}\$\{playlistTranscriptLabel\}/);
   assert.match(sidePanelCss, /\.playlist-state\s*\{/);
 });
 
@@ -906,7 +1004,7 @@ test("channel ZIP export keeps manifest and failed reports while adding a README
 
 test("side panel labels partial exports clearly when scans are paused or cancelled", () => {
   assert.match(sidePanelScript, /Download what's ready so far\./);
-  assert.match(sidePanelScript, /Download partial ZIP/);
+  assert.match(sidePanelScript, /Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{readyWord\}\$\{transcriptLabel\}/);
   assert.match(sidePanelScript, /safeScanState\.status === 'paused'/);
   assert.match(sidePanelScript, /safeScanState\.status === 'cancelled'/);
 });
@@ -956,7 +1054,7 @@ test("side panel uses state-based channel actions and cleaner progress labels", 
   assert.match(sidePanelScript, /`Scan newly loaded \$\{itemLabel\}`/);
   assert.match(
     sidePanelScript,
-    /`Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{transcriptLabel\}`/,
+    /`Download \$\{availableCount\} \$\{isShortsTab \? 'Shorts ' : ''\}\$\{readyWord\}\$\{transcriptLabel\}`/,
   );
 });
 

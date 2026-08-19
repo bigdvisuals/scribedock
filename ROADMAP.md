@@ -2,6 +2,10 @@
 
 ScribeDock 1.0.0 focuses on a reliable local transcript reader and export workflow for supported YouTube pages.
 
+## Shipped
+
+- ScribeDock Library: a private, local dashboard (IndexedDB) that remembers every transcript you save through the extension, shows what is already saved for the current video, Short, playlist, or channel, and offers "Download New Only" for playlists and channels. Includes search, filters, sort, favorites, tags, and collections. No account, no cloud sync, no server-side storage.
+
 ## Near-Term Polish
 
 - Add public screenshots for the side panel, search, and export flows.

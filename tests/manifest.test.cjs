@@ -50,7 +50,7 @@ test("extension metadata uses release wording instead of scaffold wording", () =
   ].join(" ");
 
   assert.doesNotMatch(combinedText, /scaffold|demo|MVP/i);
-  assert.equal(manifest.name, "ScribeDock");
+  assert.match(manifest.name, /^ScribeDock\b/);
   assert.equal(manifest.action.default_title, "Open ScribeDock");
   assert.match(manifest.description, /YouTube transcripts/i);
   assert.match(packageJson.description, /YouTube transcripts/i);

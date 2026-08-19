@@ -341,6 +341,32 @@ test("playlist scan queue records skipped transcripts without crashing", async (
   ]);
 });
 
+test("playlist scan successes preserve thumbnail metadata", async () => {
+  const state = playlist.createPlaylistScanState();
+
+  playlist.addVideosToPlaylistScanState(state, [
+    {
+      videoId: "aaaaaaaaaaa",
+      title: "Available",
+      url: "https://www.youtube.com/watch?v=aaaaaaaaaaa&list=PLdemo",
+      thumbnailUrl: "https://img.example/playlist-first.jpg"
+    }
+  ]);
+  state.status = "scanning";
+
+  await playlist.runPlaylistScanQueue(state, {
+    fetchTranscript() {
+      return Promise.resolve({
+        ok: true,
+        rows: [],
+        transcriptLanguage: "English"
+      });
+    }
+  });
+
+  assert.equal(state.successes[0].thumbnailUrl, "https://img.example/playlist-first.jpg");
+});
+
 test("playlist scan queue stops after cancel and keeps the active video retryable", async () => {
   const state = playlist.createPlaylistScanState();
   const fetchedVideoIds = [];

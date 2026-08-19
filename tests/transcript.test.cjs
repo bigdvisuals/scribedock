@@ -477,6 +477,34 @@ test("does not try every translated language before native transcript fallback",
   );
 });
 
+test("keeps a selected translated non-English track as the first fallback attempt", () => {
+  const selectedTrack = {
+    baseUrl: "https://www.youtube.com/api/timedtext?v=abc&lang=hi",
+    languageCode: "es",
+    kind: "translated",
+    isTranslated: true,
+    sourceLanguageCode: "hi",
+    translationLanguageCode: "es"
+  };
+  const orderedTracks = transcript.getFallbackTrackSequence(selectedTrack, [
+    {
+      baseUrl: "https://www.youtube.com/api/timedtext?v=abc&lang=hi",
+      languageCode: "en",
+      kind: "translated",
+      isTranslated: true,
+      sourceLanguageCode: "hi",
+      translationLanguageCode: "en"
+    },
+    selectedTrack
+  ]);
+
+  assert.equal(orderedTracks[0], selectedTrack);
+  assert.deepEqual(
+    orderedTracks.map((track) => track.translationLanguageCode || track.languageCode),
+    ["es", "en"]
+  );
+});
+
 test("adds one English translated track when a non-English track supports English translation", () => {
   const result = transcript.createAvailabilityResultFromPlayerResponse({
     captions: {
@@ -781,6 +809,101 @@ test("uses the fetch fallback when document player data is missing", async () =>
   assert.equal(result.source, "watch-page-fetch");
 });
 
+test("caption discovery uses the InnerTube player before refetching the watch page", async () => {
+  // SPA navigation leaves stale script tags holding the PREVIOUS video, so the
+  // only fresh sources are InnerTube and the (slow) watch-page refetch.
+  const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
+  const innertubeResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=innertube&lang=en", "InnerTube English");
+  const requestedUrls = [];
+
+  const result = await transcript.detectTranscriptAvailability({
+    videoId: "dQw4w9WgXcQ",
+    document: {
+      scripts: [
+        {
+          textContent:
+            `var ytInitialPlayerResponse = ${JSON.stringify(staleResponse)};` +
+            '"INNERTUBE_API_KEY":"AIzaSyTestKey123"'
+        }
+      ]
+    },
+    fetchFn: async (url) => {
+      requestedUrls.push(url);
+
+      if (String(url).includes("/youtubei/v1/player")) {
+        return { ok: true, json: async () => innertubeResponse };
+      }
+
+      throw new Error("watch page fetch should not run when InnerTube answers");
+    }
+  });
+
+  assert.equal(result.status, "available");
+  assert.equal(result.source, "innertube-player");
+  assert.equal(result.tracks[0].baseUrl, "https://www.youtube.com/api/timedtext?v=innertube&lang=en");
+  assert.equal(requestedUrls.length, 1);
+  assert.match(requestedUrls[0], /youtubei\/v1\/player/);
+});
+
+test("a stalled InnerTube stage still leaves room for the watch page fallback", async () => {
+  const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
+  const freshResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=fresh&lang=en", "Fresh English");
+
+  const result = await transcript.detectTranscriptAvailability({
+    videoId: "dQw4w9WgXcQ",
+    document: {
+      scripts: [
+        {
+          textContent:
+            `var ytInitialPlayerResponse = ${JSON.stringify(staleResponse)};` +
+            '"INNERTUBE_API_KEY":"AIzaSyTestKey123"'
+        }
+      ]
+    },
+    fetchFn: async (url) => {
+      // InnerTube never answers; the stage cap must give up and move on.
+      if (String(url).includes("/youtubei/v1/player")) {
+        return new Promise(() => {});
+      }
+
+      return { ok: true, text: async () => `var ytInitialPlayerResponse = ${JSON.stringify(freshResponse)};` };
+    }
+  });
+
+  assert.equal(result.status, "available");
+  assert.equal(result.source, "watch-page-fetch");
+  assert.equal(result.tracks[0].baseUrl, "https://www.youtube.com/api/timedtext?v=fresh&lang=en");
+});
+
+test("caption discovery still falls back to the watch page when InnerTube fails", async () => {
+  const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
+  const freshResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=fresh&lang=en", "Fresh English");
+
+  const result = await transcript.detectTranscriptAvailability({
+    videoId: "dQw4w9WgXcQ",
+    document: {
+      scripts: [
+        {
+          textContent:
+            `var ytInitialPlayerResponse = ${JSON.stringify(staleResponse)};` +
+            '"INNERTUBE_API_KEY":"AIzaSyTestKey123"'
+        }
+      ]
+    },
+    fetchFn: async (url) => {
+      if (String(url).includes("/youtubei/v1/player")) {
+        return { ok: false };
+      }
+
+      return { ok: true, text: async () => `var ytInitialPlayerResponse = ${JSON.stringify(freshResponse)};` };
+    }
+  });
+
+  assert.equal(result.status, "available");
+  assert.equal(result.source, "watch-page-fetch");
+  assert.equal(result.tracks[0].baseUrl, "https://www.youtube.com/api/timedtext?v=fresh&lang=en");
+});
+
 test("reports unavailable when player data exists but no caption tracks exist", async () => {
   const noCaptionsResponse = {
     captions: {
@@ -843,7 +966,7 @@ test("timedtext transcript loading succeeds before native or Android fallbacks r
   assert.equal(calls.length, 1);
 });
 
-test("does not fetch another detected track when the selected track has no readable rows", async () => {
+test("tries another detected track when the selected track has no readable rows", async () => {
   const requestedUrls = [];
   const result = await transcript.fetchTranscriptRowsWithFallbacks({
     videoId: "dQw4w9WgXcQ",
@@ -876,9 +999,11 @@ test("does not fetch another detected track when the selected track has no reada
     }
   });
 
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
+  assert.equal(result.rows[0].text, "Spanish manual worked");
+  assert.equal(result.track.languageCode, "es");
   assert.ok(requestedUrls.some((url) => url.indexOf("lang=en") !== -1));
-  assert.ok(requestedUrls.every((url) => url.indexOf("lang=es") === -1));
+  assert.ok(requestedUrls.some((url) => url.indexOf("lang=es") !== -1));
 });
 
 test("native transcript fallback runs only after timedtext and Android player fail", async () => {
@@ -1560,7 +1685,7 @@ test("throws a clear error when a fetched caption track has no readable rows", a
         text: async () => "<transcript></transcript>"
       })
     ),
-    /YouTube returned an empty transcript for this caption track\./
+    /Could not load this caption track\./
   );
 });
 
@@ -1578,6 +1703,6 @@ test("reports a clear reason when caption responses are empty", async () => {
   });
 
   assert.equal(result.ok, false);
-  assert.equal(result.reasonCode, "empty-transcript-response");
-  assert.equal(result.reason, "YouTube returned an empty transcript for this caption track.");
+  assert.equal(result.reasonCode, "caption-tracks-failed");
+  assert.equal(result.reason, "ScribeDock found captions, but could not load any available caption track.");
 });

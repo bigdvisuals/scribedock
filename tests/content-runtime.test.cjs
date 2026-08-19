@@ -389,6 +389,82 @@ test("content script keeps the side-panel runtime message contract", () => {
   assert.match(contentScript, /message\.type === "GET_PLAYLIST_EXPORT_DATA"/);
 });
 
+test("content script exposes a real transcript reload for the panel's Retry button", () => {
+  assert.match(contentScript, /message\.type === "RELOAD_TRANSCRIPT"/);
+  assert.match(contentScript, /function reloadTranscriptForCurrentVideo/);
+  // Reload must re-run detection, not just re-report the stored failure.
+  const reloadStart = contentScript.indexOf("function reloadTranscriptForCurrentVideo");
+  const reloadBody = contentScript.slice(reloadStart, reloadStart + 500);
+
+  assert.match(reloadBody, /availabilityRetryCount = 0;/);
+  assert.match(reloadBody, /startTranscriptAvailabilityCheck\(videoId\)/);
+});
+
+test("content script retries transient transcript detection failures", () => {
+  assert.match(contentScript, /AVAILABILITY_RETRY_DELAYS_MS = \[1200, 3000\]/);
+  assert.match(contentScript, /function scheduleAvailabilityRetry/);
+  // Only indeterminate "failed" results retry; "unavailable" stays terminal.
+  assert.match(
+    contentScript,
+    /result\.status === "failed" &&\s*scheduleAvailabilityRetry\(videoId\)/,
+  );
+  // Retries are bounded by the delay schedule and abandoned on navigation.
+  const retryStart = contentScript.indexOf("function scheduleAvailabilityRetry");
+  const retryBody = contentScript.slice(retryStart, retryStart + 900);
+
+  assert.match(retryBody, /typeof delayMs !== "number" \|\| videoId !== currentVideoId/);
+  assert.match(retryBody, /availabilityRetryCount \+= 1;/);
+});
+
+test("content script always answers GET_TRANSCRIPT_STATE even if settle helpers fail", () => {
+  assert.match(contentScript, /\.catch\(function ignoreSettleErrors\(\) \{\}\)/);
+  assert.match(contentScript, /error: "Failed to read transcript state"/);
+});
+
+test("content script metadata wait always settles with a usable title", () => {
+  const metadataStart = contentScript.indexOf("currentMetadataPromise = (async function loadVideoMetadata()");
+  const metadataBody = contentScript.slice(metadataStart, metadataStart + 1400);
+
+  assert.ok(metadataStart >= 0, "metadata loader exists");
+  assert.match(metadataBody, /try \{/);
+  assert.match(metadataBody, /\} catch \(error\) \{\s*metadata = \{\s*title: "",/);
+});
+
+test("content script clears the single-run sentinel when bootstrap fails", () => {
+  assert.match(
+    contentScript,
+    /window\.__YT_TRANSCRIPT_EXTENSION_ACTIVE__ = false;\s*throw error;/,
+  );
+});
+
+test("content script waits for a parsed document before detecting captions", () => {
+  // At document_start the DOM exposes no <script> tags, so detection would
+  // find neither the player response nor the InnerTube key and would fall
+  // back to refetching the whole watch page mid page-load.
+  assert.match(contentScript, /function waitForParsedDocument/);
+  assert.match(contentScript, /await waitForParsedDocument\(\);/);
+  assert.match(contentScript, /DOCUMENT_PARSE_WAIT_TIMEOUT_MS = 5000/);
+
+  const waitStart = contentScript.indexOf("function waitForParsedDocument");
+  const waitBody = contentScript.slice(waitStart, waitStart + 900);
+
+  // Must resolve even if DOMContentLoaded never arrives, and only wait when
+  // the document is genuinely still parsing.
+  assert.match(waitBody, /document\.readyState !== "loading"/);
+  assert.match(waitBody, /window\.setTimeout\(finish, DOCUMENT_PARSE_WAIT_TIMEOUT_MS\)/);
+  assert.match(waitBody, /document\.removeEventListener\("DOMContentLoaded", finish\)/);
+});
+
+test("content script creates the availability request only once it will be awaited", () => {
+  // Creating it lazily inside the try block means its rejection is always
+  // observed, so no unhandled rejection can escape.
+  const checkStart = contentScript.indexOf("function startTranscriptAvailabilityCheck");
+  const checkBody = contentScript.slice(checkStart, checkStart + 3000);
+
+  assert.match(checkBody, /availabilityPromise = promiseWithTimeout\(/);
+  assert.match(checkBody, /result = await availabilityPromise;/);
+});
+
 test("content script uses ScribeDock debug branding with the old flag as a fallback", () => {
   assert.match(contentScript, /getItem\("scribedockDebug"\)/);
   assert.match(contentScript, /getItem\("ytTranscriptHelperDebug"\)/);
@@ -479,6 +555,33 @@ test("channel export data includes scan status and preferred language context", 
   assert.match(exportBuilderBody, /preferredTranscriptLanguage:/);
   assert.match(exportBuilderBody, /discoveredCount:/);
   assert.match(exportBuilderBody, /channelTab:/);
+  assert.match(exportBuilderBody, /channelId: context\.channelId \|\| ""/);
+});
+
+test("export data responses support metaOnly and paged success slices", () => {
+  // Guards the crash fix: frequent side-panel status refreshes must be able to
+  // ask for successes without transcript rows, and the ZIP flow pages through
+  // successes so a large channel never travels in one giant runtime message.
+  const sliceBuilderBody = contentScript.slice(
+    contentScript.indexOf("function buildExportSuccessesSlice"),
+    contentScript.indexOf("function buildChannelExportDataResponse"),
+  );
+
+  assert.match(sliceBuilderBody, /metaOnly/);
+  assert.match(sliceBuilderBody, /delete copy\.rows;/);
+  assert.match(sliceBuilderBody, /offset/);
+  assert.match(sliceBuilderBody, /limit/);
+
+  assert.match(contentScript, /successCount: channelScanState\.successes\.length/);
+  assert.match(contentScript, /successCount: playlistScanState\.successes\.length/);
+  assert.match(
+    contentScript,
+    /GET_CHANNEL_EXPORT_DATA"\) \{\s*sendResponse\(buildChannelExportDataResponse\(\{\s*metaOnly: message\.metaOnly === true,/,
+  );
+  assert.match(
+    contentScript,
+    /GET_PLAYLIST_EXPORT_DATA"\) \{\s*sendResponse\(buildPlaylistExportDataResponse\(\{\s*metaOnly: message\.metaOnly === true,/,
+  );
 });
 
 test("content script never falls back to the first caption track after selection exists", () => {
@@ -585,7 +688,10 @@ test("channel SPA navigation resets stale state and waits for a settled DOM befo
   assert.match(contentScript, /CHANNEL_LOW_COUNT_RETRY_MS = 1000/);
   assert.match(contentScript, /URL_CHANGE_FALLBACK_INTERVAL_MS = 500/);
   assert.match(contentScript, /new MutationObserver\(handleChannelDomMutation\)/);
-  assert.match(contentScript, /window\.setInterval\(handlePossibleNavigation, URL_CHANGE_FALLBACK_INTERVAL_MS\)/);
+  assert.match(
+    contentScript,
+    /urlChangeFallbackIntervalId = window\.setInterval\(\s*handlePossibleNavigation,\s*URL_CHANGE_FALLBACK_INTERVAL_MS,\s*\)/,
+  );
   assert.match(contentScript, /function resetChannelPageState/);
   assert.match(contentScript, /function startChannelPageSettling/);
   assert.match(contentScript, /function finishChannelPageSettling/);

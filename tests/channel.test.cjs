@@ -2,6 +2,12 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 const channel = require("../src/utils/channel.js");
+
+// Lets the event loop turn (macrotask) so pool workers can pick up freed slots.
+function tick() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 const activeChannelTabSelector = [
   'yt-tab-shape[aria-selected="true"]',
   'yt-tab-shape[aria-current="page"]',
@@ -391,7 +397,36 @@ test("pause waits for the current item, then leaves the remaining queue untouche
   assert.deepEqual(state.queue.map((video) => video.videoId), ["bbbbbbbbbbb"]);
 });
 
-test("pause during the delay between videos settles into paused state", async () => {
+test("channel scan successes preserve thumbnail metadata", async () => {
+  const state = channel.createChannelScanState();
+
+  channel.addVideosToScanState(state, [
+    {
+      videoId: "aaaaaaaaaaa",
+      title: "First",
+      url: "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+      thumbnailUrl: "https://img.example/first.jpg"
+    }
+  ]);
+  state.status = "scanning";
+
+  await channel.runChannelScanQueue(state, {
+    fetchTranscript() {
+      return Promise.resolve({
+        ok: true,
+        rows: [],
+        transcriptLanguage: "English"
+      });
+    }
+  });
+
+  assert.equal(state.successes[0].thumbnailUrl, "https://img.example/first.jpg");
+});
+
+test("pause during the stagger delay settles into paused state with the queue untouched", async () => {
+  // With a single-worker pool, the stagger delay only runs before the second
+  // video, so pausing while that delay is pending must leave the second video
+  // queued and the scan in a paused state.
   const state = channel.createChannelScanState();
   const started = [];
   let releaseDelay;
@@ -403,6 +438,7 @@ test("pause during the delay between videos settles into paused state", async ()
   state.status = "scanning";
 
   const scanPromise = channel.runChannelScanQueue(state, {
+    concurrency: 1,
     fetchTranscript(video) {
       started.push(video.videoId);
       return Promise.resolve({ ok: true, rows: [] });
@@ -414,7 +450,12 @@ test("pause during the delay between videos settles into paused state", async ()
     }
   });
 
-  await Promise.resolve();
+  // Let the first video finish and the worker reach the stagger delay before
+  // the second fetch begins.
+  while (typeof releaseDelay !== "function") {
+    await Promise.resolve();
+  }
+
   channel.pauseChannelScanState(state);
   assert.equal(state.status, "pausing");
   releaseDelay();
@@ -913,4 +954,127 @@ test("falls back to the document when the first channel content root has no vide
     channel.extractVisibleChannelVideos(fakeDocument, "https://www.youtube.com/@humphrey/videos").map((video) => video.videoId),
     ["aaaaaaaaaaa", "bbbbbbbbbbb"]
   );
+});
+
+test("channel scan runs multiple fetches concurrently up to the pool limit", async () => {
+  const state = channel.createChannelScanState();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const releasers = [];
+
+  const ids = [
+    "aaaaaaaaaaa",
+    "bbbbbbbbbbb",
+    "ccccccccccc",
+    "ddddddddddd",
+    "eeeeeeeeeee"
+  ];
+  channel.addVideosToScanState(state, ids.map((videoId) => ({ videoId, title: videoId })));
+  state.status = "scanning";
+
+  const scanPromise = channel.runChannelScanQueue(state, {
+    concurrency: 3,
+    // No stagger so the pool fills up immediately.
+    delay: () => Promise.resolve(),
+    fetchTranscript() {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        releasers.push(() => {
+          inFlight -= 1;
+          resolve({ ok: true, rows: [] });
+        });
+      });
+    }
+  });
+
+  // Release fetches one at a time, always letting the event loop turn so a
+  // freed worker can start the next queued video. maxInFlight records the peak.
+  let released = 0;
+  while (released < ids.length) {
+    // eslint-disable-next-line no-await-in-loop
+    await tick();
+
+    if (releasers.length > 0) {
+      releasers.shift()();
+      released += 1;
+    }
+  }
+
+  await scanPromise;
+
+  assert.equal(maxInFlight, 3, "should have exactly 3 fetches in flight at once");
+  assert.equal(state.status, "completed");
+  assert.equal(state.successes.length, 5);
+  assert.deepEqual(
+    state.successes.map((video) => video.videoId).sort(),
+    ids.slice().sort()
+  );
+});
+
+test("channel scan pool processes each video exactly once with no duplicates", async () => {
+  const state = channel.createChannelScanState();
+  const processed = [];
+
+  const ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"];
+  channel.addVideosToScanState(state, ids.map((videoId) => ({ videoId, title: videoId })));
+  state.status = "scanning";
+
+  await channel.runChannelScanQueue(state, {
+    concurrency: 3,
+    fetchTranscript(video) {
+      processed.push(video.videoId);
+      return Promise.resolve({ ok: true, rows: [] });
+    }
+  });
+
+  assert.equal(processed.length, ids.length);
+  assert.deepEqual(processed.slice().sort(), ids.slice().sort());
+  ids.forEach((videoId) => {
+    assert.equal(state.processedVideoIds[videoId], true);
+  });
+});
+
+test("channel scan never exceeds the pool cap of 6 even when asked for more", async () => {
+  const state = channel.createChannelScanState();
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const releasers = [];
+
+  const ids = Array.from({ length: 10 }, (_unused, index) =>
+    String(index).padStart(11, "x")
+  );
+  channel.addVideosToScanState(state, ids.map((videoId) => ({ videoId, title: videoId })));
+  state.status = "scanning";
+
+  const scanPromise = channel.runChannelScanQueue(state, {
+    concurrency: 50,
+    delay: () => Promise.resolve(),
+    fetchTranscript() {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        releasers.push(() => {
+          inFlight -= 1;
+          resolve({ ok: true, rows: [] });
+        });
+      });
+    }
+  });
+
+  let released = 0;
+  while (released < ids.length) {
+    // eslint-disable-next-line no-await-in-loop
+    await tick();
+
+    if (releasers.length > 0) {
+      releasers.shift()();
+      released += 1;
+    }
+  }
+
+  await scanPromise;
+
+  assert.equal(maxInFlight, 6, "pool must cap concurrency at 6");
+  assert.equal(state.successes.length, 10);
 });
