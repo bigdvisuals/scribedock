@@ -197,12 +197,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const STATE_REFRESH_INTERVAL_MS = 250;
   const MAX_LOADING_MS = 15000;
   // Upper bound when the content script is alive and reporting a bounded
-  // "checking"/"loading" status. Its worst case is ~35s (detection retries at
-  // 8s + 1.2s + 8s + 3s, then a 15s transcript pipeline), so the panel must
-  // outlast that: the content script's real error message is always better
-  // than a generic panel timeout. Keep this above that budget if either the
-  // retry schedule or the pipeline timeouts change.
-  const MAX_ACTIVE_LOADING_MS = 45000;
+  // "checking"/"loading" status. Its worst case is ~46s (detection attempts of
+  // 14s with 1.2s and 3s backoff between them, then a 15s transcript
+  // pipeline), so the panel must outlast that: the content script's real
+  // error message is always better than a generic panel timeout. Keep this
+  // above that budget if the retry schedule or any pipeline timeout changes.
+  const MAX_ACTIVE_LOADING_MS = 60000;
   // Longest a single tab message may wait for a reply. Content-script
   // handlers answer within ~1s (state responses wait at most 650ms + 150ms
   // internally); 10s covers slow machines without letting a dead port hang
@@ -1127,7 +1127,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // bounded timeouts guarantee a final "loaded"/"error"/"unavailable"
     // report, so allow the longer deadline. The short deadline only applies
     // when the page is unreachable (no responses at all).
-    const deadlineMs = refreshOptions.contentAlive ? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS;
+    //
+    // contentAliveForLoad must be consulted too: once this load has had any
+    // reply, a single later dropped message must not collapse the deadline
+    // back to the short one and fail a load that is still progressing.
+    const contentAlive = contentAliveForLoad || refreshOptions.contentAlive === true;
+    const deadlineMs = contentAlive ? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS;
 
     if (Date.now() - loadStartedAt >= deadlineMs) {
       // A background YouTube lifecycle event must not replace a transcript the

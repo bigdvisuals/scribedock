@@ -497,10 +497,16 @@ test("background refreshes preserve an already-loaded transcript instead of show
 
 test("side panel extends the loading deadline while the content script reports progress", () => {
   // Must stay above the content script's worst-case retry + pipeline budget.
-  assert.match(sidePanelScript, /const MAX_ACTIVE_LOADING_MS = 45000;/);
+  assert.match(sidePanelScript, /const MAX_ACTIVE_LOADING_MS = 60000;/);
+  // A load that has already had a reply keeps the long deadline even if a
+  // later message is dropped.
   assert.match(
     sidePanelScript,
-    /refreshOptions\.contentAlive \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS/,
+    /const contentAlive = contentAliveForLoad \|\| refreshOptions\.contentAlive === true;/,
+  );
+  assert.match(
+    sidePanelScript,
+    /const deadlineMs = contentAlive \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS;/,
   );
   // Every progressing content-script status must use the extended deadline.
   assert.match(

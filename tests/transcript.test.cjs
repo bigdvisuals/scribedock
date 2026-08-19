@@ -845,6 +845,36 @@ test("caption discovery uses the InnerTube player before refetching the watch pa
   assert.match(requestedUrls[0], /youtubei\/v1\/player/);
 });
 
+test("a stalled InnerTube stage still leaves room for the watch page fallback", async () => {
+  const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
+  const freshResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=fresh&lang=en", "Fresh English");
+
+  const result = await transcript.detectTranscriptAvailability({
+    videoId: "dQw4w9WgXcQ",
+    document: {
+      scripts: [
+        {
+          textContent:
+            `var ytInitialPlayerResponse = ${JSON.stringify(staleResponse)};` +
+            '"INNERTUBE_API_KEY":"AIzaSyTestKey123"'
+        }
+      ]
+    },
+    fetchFn: async (url) => {
+      // InnerTube never answers; the stage cap must give up and move on.
+      if (String(url).includes("/youtubei/v1/player")) {
+        return new Promise(() => {});
+      }
+
+      return { ok: true, text: async () => `var ytInitialPlayerResponse = ${JSON.stringify(freshResponse)};` };
+    }
+  });
+
+  assert.equal(result.status, "available");
+  assert.equal(result.source, "watch-page-fetch");
+  assert.equal(result.tracks[0].baseUrl, "https://www.youtube.com/api/timedtext?v=fresh&lang=en");
+});
+
 test("caption discovery still falls back to the watch page when InnerTube fails", async () => {
   const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
   const freshResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=fresh&lang=en", "Fresh English");

@@ -11,7 +11,11 @@
   var TRANSCRIPT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   var TRANSCRIPT_REQUEST_TIMEOUT_MS = 8000;
   var TRANSCRIPT_PIPELINE_TIMEOUT_MS = 15000;
-  var AVAILABILITY_TIMEOUT_MS = 8000;
+  // Must cover the whole discovery sequence, not one request: a bounded
+  // InnerTube stage (4s) followed by the watch-page fallback (8s fetch cap).
+  // An 8s budget here made the watch-page fallback unreachable whenever
+  // InnerTube stalled.
+  var AVAILABILITY_TIMEOUT_MS = 14000;
   var STATE_RESPONSE_CACHE_WAIT_MS = 150;
   var STATE_RESPONSE_METADATA_WAIT_MS = 650;
   var STORAGE_OPERATION_TIMEOUT_MS = 500;

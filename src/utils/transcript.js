@@ -18,6 +18,9 @@
   };
   var PREFERRED_TRANSCRIPT_LANGUAGE_KEY = "preferredTranscriptLanguageCode";
   var DEFAULT_TRANSCRIPT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  // A small JSON POST. Kept short so a stall still leaves the caller's
+  // availability budget with room for the watch-page fallback.
+  var INNERTUBE_AVAILABILITY_TIMEOUT_MS = 4000;
   var ANDROID_INNERTUBE_CONTEXT = {
     client: {
       clientName: "ANDROID",
@@ -831,6 +834,50 @@
     var apiKey = findInnertubeApiKeyInDocument(documentValue);
 
     return createTrackSourceResult("script-tags", playerResponse, videoId, apiKey);
+  }
+
+  // Caps one discovery stage so a stalled request cannot consume the budget
+  // the remaining fallbacks still need. Resolves to a failure result instead
+  // of rejecting, so the caller simply moves on to the next source.
+  function withStageTimeout(stagePromise, timeoutMs, source) {
+    return new Promise(function raceStage(resolve) {
+      var settled = false;
+      var timerId = null;
+
+      function finish(result) {
+        if (settled) {
+          return;
+        }
+
+        settled = true;
+
+        if (timerId !== null && root.clearTimeout) {
+          root.clearTimeout(timerId);
+        }
+
+        resolve(result);
+      }
+
+      timerId = root.setTimeout(function onStageTimeout() {
+        finish({
+          ok: false,
+          reason: "Caption discovery stage timed out",
+          reasonCode: "stage-timeout",
+          source: source,
+          foundPlayerResponse: false
+        });
+      }, timeoutMs);
+
+      stagePromise.then(finish, function onStageError(error) {
+        finish({
+          ok: false,
+          reason: getErrorMessage(error),
+          reasonCode: "stage-error",
+          source: source,
+          foundPlayerResponse: false
+        });
+      });
+    });
   }
 
   // Asks YouTube's InnerTube player endpoint for this video's caption tracks.
@@ -1887,8 +1934,14 @@
       }
 
       // Small JSON request; try it before refetching the entire watch page.
+      // Bounded well below the caller's overall budget so a stalled InnerTube
+      // response still leaves room for the watch-page fallback below.
       if (apiKey) {
-        trackSource = await getCaptionTracksFromInnertubePlayer(videoId, apiKey, fetchFn);
+        trackSource = await withStageTimeout(
+          getCaptionTracksFromInnertubePlayer(videoId, apiKey, fetchFn),
+          INNERTUBE_AVAILABILITY_TIMEOUT_MS,
+          "innertube-player"
+        );
 
         if (trackSource.ok) {
           return createAvailabilityResultFromTrackSource(trackSource);
