@@ -389,6 +389,33 @@ test("content script keeps the side-panel runtime message contract", () => {
   assert.match(contentScript, /message\.type === "GET_PLAYLIST_EXPORT_DATA"/);
 });
 
+test("content script exposes a real transcript reload for the panel's Retry button", () => {
+  assert.match(contentScript, /message\.type === "RELOAD_TRANSCRIPT"/);
+  assert.match(contentScript, /function reloadTranscriptForCurrentVideo/);
+  // Reload must re-run detection, not just re-report the stored failure.
+  const reloadStart = contentScript.indexOf("function reloadTranscriptForCurrentVideo");
+  const reloadBody = contentScript.slice(reloadStart, reloadStart + 500);
+
+  assert.match(reloadBody, /availabilityRetryCount = 0;/);
+  assert.match(reloadBody, /startTranscriptAvailabilityCheck\(videoId\)/);
+});
+
+test("content script retries transient transcript detection failures", () => {
+  assert.match(contentScript, /AVAILABILITY_RETRY_DELAYS_MS = \[1200, 3000\]/);
+  assert.match(contentScript, /function scheduleAvailabilityRetry/);
+  // Only indeterminate "failed" results retry; "unavailable" stays terminal.
+  assert.match(
+    contentScript,
+    /result\.status === "failed" &&\s*scheduleAvailabilityRetry\(videoId\)/,
+  );
+  // Retries are bounded by the delay schedule and abandoned on navigation.
+  const retryStart = contentScript.indexOf("function scheduleAvailabilityRetry");
+  const retryBody = contentScript.slice(retryStart, retryStart + 900);
+
+  assert.match(retryBody, /typeof delayMs !== "number" \|\| videoId !== currentVideoId/);
+  assert.match(retryBody, /availabilityRetryCount \+= 1;/);
+});
+
 test("content script always answers GET_TRANSCRIPT_STATE even if settle helpers fail", () => {
   assert.match(contentScript, /\.catch\(function ignoreSettleErrors\(\) \{\}\)/);
   assert.match(contentScript, /error: "Failed to read transcript state"/);

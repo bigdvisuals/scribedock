@@ -68,6 +68,11 @@
   var playlistScanRequestId = 0;
   var playlistScanState = createInitialPlaylistScanState();
   var urlChangeFallbackIntervalId = null;
+  // Backoff schedule for transient transcript-detection failures. Its length
+  // is the retry budget; an empty slot ends the attempts.
+  var AVAILABILITY_RETRY_DELAYS_MS = [1200, 3000];
+  var availabilityRetryCount = 0;
+  var availabilityRetryTimerId = null;
 
   function getYouTubeHelpers() {
     return window.YTTranscriptYouTube;
@@ -2560,13 +2565,81 @@
     }
   }
 
-  function startTranscriptAvailabilityCheck(videoId) {
+  function clearAvailabilityRetryTimer() {
+    if (availabilityRetryTimerId) {
+      window.clearTimeout(availabilityRetryTimerId);
+      availabilityRetryTimerId = null;
+    }
+  }
+
+  // A transient detection failure (throttled watch-page fetch, YouTube still
+  // settling after SPA navigation) used to be terminal: the panel showed an
+  // error and nothing re-ran the pipeline until a full page reload. Retry a
+  // bounded number of times first, staying in the "checking" state so the
+  // panel keeps showing progress instead of a dead end.
+  function scheduleAvailabilityRetry(videoId) {
+    var delayMs = AVAILABILITY_RETRY_DELAYS_MS[availabilityRetryCount];
+
+    clearAvailabilityRetryTimer();
+
+    if (typeof delayMs !== "number" || videoId !== currentVideoId) {
+      return false;
+    }
+
+    availabilityRetryCount += 1;
+    logTranscriptDebug(
+      "Retrying transcript detection in " +
+        delayMs +
+        "ms (attempt " +
+        availabilityRetryCount +
+        "/" +
+        AVAILABILITY_RETRY_DELAYS_MS.length +
+        ")",
+    );
+
+    availabilityRetryTimerId = window.setTimeout(function runAvailabilityRetry() {
+      availabilityRetryTimerId = null;
+
+      if (videoId !== currentVideoId) {
+        return;
+      }
+
+      startTranscriptAvailabilityCheck(videoId, { isRetry: true });
+    }, delayMs);
+
+    return true;
+  }
+
+  // Forces a full re-run of detection and fetching for the active video. The
+  // side panel's Retry button needs this: re-reading state would only surface
+  // the same stored failure again.
+  function reloadTranscriptForCurrentVideo() {
+    var videoId = currentVideoId;
+
+    if (!videoId) {
+      return { ok: false, reason: "no-active-video" };
+    }
+
+    availabilityRetryCount = 0;
+    startTranscriptAvailabilityCheck(videoId);
+
+    return { ok: true, videoId: videoId };
+  }
+
+  function startTranscriptAvailabilityCheck(videoId, options) {
+    var safeOptions = options || {};
     var transcript = getTranscriptHelpers();
     var requestId = availabilityRequestId + 1;
     var fetchFn = createFetchWithTimeout(
       window.fetch ? window.fetch.bind(window) : null,
     );
     var availabilityPromise;
+
+    clearAvailabilityRetryTimer();
+
+    if (!safeOptions.isRetry) {
+      availabilityRetryCount = 0;
+    }
 
     availabilityRequestId = requestId;
     currentLoadStartedAt = getNow();
@@ -2630,10 +2703,24 @@
           return null;
         }
 
+        // "failed" means detection could not reach a verdict, which is often
+        // transient. "unavailable" is definitive (no captions) and must stay.
+        if (
+          result &&
+          result.status === "failed" &&
+          scheduleAvailabilityRetry(videoId)
+        ) {
+          return null;
+        }
+
         await applyTranscriptAvailabilityResult(result);
         return result;
       } catch (error) {
         if (requestId !== availabilityRequestId || currentVideoId !== videoId) {
+          return null;
+        }
+
+        if (scheduleAvailabilityRetry(videoId)) {
           return null;
         }
 
@@ -3074,6 +3161,11 @@
       selectTranscriptTrackByIndex(message.trackIndex).then(function handleTrackSelection(success) {
         sendResponse({ success: success });
       });
+      return true;
+    }
+
+    if (message.type === "RELOAD_TRANSCRIPT") {
+      sendResponse(reloadTranscriptForCurrentVideo());
       return true;
     }
 

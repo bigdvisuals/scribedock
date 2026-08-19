@@ -149,6 +149,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let loadingWatchdogTimer = null;
   let loadStartedAt = 0;
   let activeLoadId = 0;
+  // True once the content script has answered during the current load, which
+  // means its own bounded timeouts guarantee a definitive result.
+  let contentAliveForLoad = false;
   let lastRenderedSignature = '';
   let isAutoScrollEnabled = true;
   let isProgrammaticScroll = false;
@@ -194,11 +197,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const STATE_REFRESH_INTERVAL_MS = 250;
   const MAX_LOADING_MS = 15000;
   // Upper bound when the content script is alive and reporting a bounded
-  // "checking"/"loading" status. Its own pipeline can legitimately take up to
-  // ~23s on an uncached video (8s availability check + 15s transcript pipeline
-  // with per-request 8s timeouts), so the panel must not give up at 15s while
-  // the content script is still working and will report a definitive result.
-  const MAX_ACTIVE_LOADING_MS = 40000;
+  // "checking"/"loading" status. Its worst case is ~35s (detection retries at
+  // 8s + 1.2s + 8s + 3s, then a 15s transcript pipeline), so the panel must
+  // outlast that: the content script's real error message is always better
+  // than a generic panel timeout. Keep this above that budget if either the
+  // retry schedule or the pipeline timeouts change.
+  const MAX_ACTIVE_LOADING_MS = 45000;
   // Longest a single tab message may wait for a reply. Content-script
   // handlers answer within ~1s (state responses wait at most 650ms + 150ms
   // internally); 10s covers slow machines without letting a dead port hang
@@ -207,6 +211,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // ZIP export parts serialize up to 100 full transcripts per message and can
   // legitimately take longer than ordinary state requests.
   const ZIP_PART_MESSAGE_TIMEOUT_MS = 60000;
+  // Retry should feel immediate: if the page cannot answer quickly, fall
+  // through to the normal load path (which reinjects) instead of waiting.
+  const RETRY_MESSAGE_TIMEOUT_MS = 4000;
   const TRANSCRIPT_SYNC_OFFSET_SECONDS = 0.35;
   const MANUAL_SEEK_LOCK_MS = 700;
   const SUPPORT_URL = 'https://ko-fi.com/scribedock';
@@ -881,6 +888,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (stateName === 'loading') {
+      // Anchor the watchdog to when this load began, not to this call: each
+      // refresh tick re-enters 'loading', so a per-call timer would either
+      // fire while the content script is legitimately still working (the old
+      // false "timed out") or be pushed out forever by frequent ticks.
+      const watchdogDeadlineMs = contentAliveForLoad ? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS;
+      const elapsedMs = Date.now() - loadStartedAt;
+      const remainingMs = Math.max(1000, watchdogDeadlineMs - elapsedMs);
+
       loadingWatchdogTimer = setTimeout(() => {
         loadingWatchdogTimer = null;
 
@@ -896,7 +911,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         showState('error');
-      }, MAX_LOADING_MS);
+      }, remainingMs);
     }
 
     if (stateName !== 'loaded' && pollInterval) {
@@ -2570,6 +2585,7 @@ document.addEventListener('DOMContentLoaded', () => {
       activeLoadId = loadId;
       activeLoadContext = loadContext;
       loadStartedAt = Date.now();
+      contentAliveForLoad = false;
       lastRenderedSignature = '';
     }
 
@@ -2693,7 +2709,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const state = await getTranscriptStateFromTab(tab.id);
 
     if (loadId !== activeLoadId || !isCurrentLoadContext(loadContext)) return;
-    
+
+    if (state) {
+      contentAliveForLoad = true;
+    }
+
     if (!state) {
       // Content script might be between YouTube lifecycle states. A transient
       // miss during a background refresh is harmless when good rows are already
@@ -3857,7 +3877,28 @@ document.addEventListener('DOMContentLoaded', () => {
     resumeAutoScroll();
   });
 
-  elements.btnRetry.addEventListener('click', loadTranscriptState);
+  // Retry must make the content script redo detection and fetching. Simply
+  // reloading panel state would re-read the same stored failure and appear to
+  // do nothing at all.
+  async function retryTranscriptLoad() {
+    // Re-anchor the load clock before showing 'loading': the watchdog measures
+    // from loadStartedAt, which still points at the failed load until
+    // loadTranscriptState runs after the round trip below.
+    loadStartedAt = Date.now();
+    contentAliveForLoad = false;
+    activeLoadId += 1;
+
+    showState('loading');
+    elements.status.textContent = 'Retrying transcript...';
+
+    await sendMessageToTab({ type: 'RELOAD_TRANSCRIPT' }, currentTabId, RETRY_MESSAGE_TIMEOUT_MS);
+
+    loadTranscriptState({ expectedTabId: currentTabId });
+  }
+
+  elements.btnRetry.addEventListener('click', () => {
+    retryTranscriptLoad();
+  });
 
   // Listen for active tab and navigation updates so the panel never reuses another tab's video state.
   chrome.tabs.onActivated.addListener((activeInfo) => {

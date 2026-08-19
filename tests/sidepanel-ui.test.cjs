@@ -496,7 +496,8 @@ test("background refreshes preserve an already-loaded transcript instead of show
 });
 
 test("side panel extends the loading deadline while the content script reports progress", () => {
-  assert.match(sidePanelScript, /const MAX_ACTIVE_LOADING_MS = 40000;/);
+  // Must stay above the content script's worst-case retry + pipeline budget.
+  assert.match(sidePanelScript, /const MAX_ACTIVE_LOADING_MS = 45000;/);
   assert.match(
     sidePanelScript,
     /refreshOptions\.contentAlive \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS/,
@@ -510,6 +511,31 @@ test("side panel extends the loading deadline while the content script reports p
     sidePanelScript,
     /'Loading transcript\.\.\.' : 'Checking\.\.\.';\s*showState\('loading'\);\s*scheduleStateRefresh\(loadId, loadContext, \{ contentAlive: true \}\);/,
   );
+});
+
+test("side panel Retry forces the content script to redo the work", () => {
+  assert.match(sidePanelScript, /function retryTranscriptLoad/);
+  assert.match(sidePanelScript, /type: 'RELOAD_TRANSCRIPT'/);
+  // Retry must re-anchor the load clock, or the watchdog fires ~immediately
+  // because loadStartedAt still points at the failed load.
+  const retryStart = sidePanelScript.indexOf("async function retryTranscriptLoad()");
+  const retryBody = sidePanelScript.slice(retryStart, retryStart + 900);
+
+  assert.ok(retryStart >= 0, "retryTranscriptLoad exists");
+  assert.match(retryBody, /loadStartedAt = Date\.now\(\);/);
+  assert.match(retryBody, /contentAliveForLoad = false;/);
+  assert.match(retryBody, /loadTranscriptState\(/);
+});
+
+test("side panel loading watchdog is anchored to the load start, not each tick", () => {
+  const showStateStart = sidePanelScript.indexOf("function showState(stateName)");
+  const showStateBody = sidePanelScript.slice(showStateStart, showStateStart + 1800);
+
+  assert.ok(showStateStart >= 0, "showState exists");
+  assert.match(showStateBody, /contentAliveForLoad \? MAX_ACTIVE_LOADING_MS : MAX_LOADING_MS/);
+  assert.match(showStateBody, /const elapsedMs = Date\.now\(\) - loadStartedAt;/);
+  assert.match(showStateBody, /Math\.max\(1000, watchdogDeadlineMs - elapsedMs\)/);
+  assert.match(showStateBody, /\}, remainingMs\);/);
 });
 
 test("side panel retries transient connection misses instead of failing instantly", () => {

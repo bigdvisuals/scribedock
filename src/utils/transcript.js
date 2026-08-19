@@ -833,6 +833,17 @@
     return createTrackSourceResult("script-tags", playerResponse, videoId, apiKey);
   }
 
+  // Asks YouTube's InnerTube player endpoint for this video's caption tracks.
+  // This is the only fast source that stays correct across SPA navigation: the
+  // live global is invisible from the content script's isolated world and the
+  // page's <script> tags still hold the previously loaded video, so without
+  // this the pipeline falls through to refetching the whole watch page.
+  async function getCaptionTracksFromInnertubePlayer(videoId, apiKey, fetchFn) {
+    var playerResponse = await fetchAndroidPlayerResponse(videoId, apiKey, fetchFn);
+
+    return createTrackSourceResult("innertube-player", playerResponse, videoId, apiKey);
+  }
+
   function extractInnertubeApiKeyFromHtml(html) {
     var match = String(html || "").match(/"INNERTUBE_API_KEY"\s*:\s*"([a-zA-Z0-9_-]+)"/);
 
@@ -1875,9 +1886,27 @@
         return createFailedAvailabilityResult(trackSource.reason, trackSource.reasonCode);
       }
 
+      // Small JSON request; try it before refetching the entire watch page.
+      if (apiKey) {
+        trackSource = await getCaptionTracksFromInnertubePlayer(videoId, apiKey, fetchFn);
+
+        if (trackSource.ok) {
+          return createAvailabilityResultFromTrackSource(trackSource);
+        }
+
+        foundPlayerResponseWithoutTracks = foundPlayerResponseWithoutTracks || trackSource.foundPlayerResponse;
+        if (trackSource.reasonCode === "video-unavailable") {
+          return createFailedAvailabilityResult(trackSource.reason, trackSource.reasonCode);
+        }
+      }
+
       trackSource = await getCaptionTracksFromWatchPageFetch(videoId, fetchFn);
 
       if (trackSource.ok) {
+        if (!trackSource.apiKey) {
+          trackSource.apiKey = apiKey;
+        }
+
         return createAvailabilityResultFromTrackSource(trackSource);
       }
 
@@ -1913,6 +1942,7 @@
     getBaseLanguageCode: getBaseLanguageCode,
     getCaptionTracksFromLivePlayerResponse: getCaptionTracksFromLivePlayerResponse,
     getCaptionTracksFromPlayerResponse: getCaptionTracksFromPlayerResponse,
+    getCaptionTracksFromInnertubePlayer: getCaptionTracksFromInnertubePlayer,
     getCaptionTracksFromScriptTags: getCaptionTracksFromScriptTags,
     getCaptionTracksFromWatchPageFetch: getCaptionTracksFromWatchPageFetch,
     getFallbackTrackSequence: getFallbackTrackSequence,

@@ -809,6 +809,71 @@ test("uses the fetch fallback when document player data is missing", async () =>
   assert.equal(result.source, "watch-page-fetch");
 });
 
+test("caption discovery uses the InnerTube player before refetching the watch page", async () => {
+  // SPA navigation leaves stale script tags holding the PREVIOUS video, so the
+  // only fresh sources are InnerTube and the (slow) watch-page refetch.
+  const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
+  const innertubeResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=innertube&lang=en", "InnerTube English");
+  const requestedUrls = [];
+
+  const result = await transcript.detectTranscriptAvailability({
+    videoId: "dQw4w9WgXcQ",
+    document: {
+      scripts: [
+        {
+          textContent:
+            `var ytInitialPlayerResponse = ${JSON.stringify(staleResponse)};` +
+            '"INNERTUBE_API_KEY":"AIzaSyTestKey123"'
+        }
+      ]
+    },
+    fetchFn: async (url) => {
+      requestedUrls.push(url);
+
+      if (String(url).includes("/youtubei/v1/player")) {
+        return { ok: true, json: async () => innertubeResponse };
+      }
+
+      throw new Error("watch page fetch should not run when InnerTube answers");
+    }
+  });
+
+  assert.equal(result.status, "available");
+  assert.equal(result.source, "innertube-player");
+  assert.equal(result.tracks[0].baseUrl, "https://www.youtube.com/api/timedtext?v=innertube&lang=en");
+  assert.equal(requestedUrls.length, 1);
+  assert.match(requestedUrls[0], /youtubei\/v1\/player/);
+});
+
+test("caption discovery still falls back to the watch page when InnerTube fails", async () => {
+  const staleResponse = createPlayerResponse("staleVideoId", "https://www.youtube.com/api/timedtext?v=stale&lang=en", "Stale English");
+  const freshResponse = createPlayerResponse("dQw4w9WgXcQ", "https://www.youtube.com/api/timedtext?v=fresh&lang=en", "Fresh English");
+
+  const result = await transcript.detectTranscriptAvailability({
+    videoId: "dQw4w9WgXcQ",
+    document: {
+      scripts: [
+        {
+          textContent:
+            `var ytInitialPlayerResponse = ${JSON.stringify(staleResponse)};` +
+            '"INNERTUBE_API_KEY":"AIzaSyTestKey123"'
+        }
+      ]
+    },
+    fetchFn: async (url) => {
+      if (String(url).includes("/youtubei/v1/player")) {
+        return { ok: false };
+      }
+
+      return { ok: true, text: async () => `var ytInitialPlayerResponse = ${JSON.stringify(freshResponse)};` };
+    }
+  });
+
+  assert.equal(result.status, "available");
+  assert.equal(result.source, "watch-page-fetch");
+  assert.equal(result.tracks[0].baseUrl, "https://www.youtube.com/api/timedtext?v=fresh&lang=en");
+});
+
 test("reports unavailable when player data exists but no caption tracks exist", async () => {
   const noCaptionsResponse = {
     captions: {
